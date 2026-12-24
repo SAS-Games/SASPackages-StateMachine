@@ -28,7 +28,7 @@ namespace SAS.StateMachineGraph
             Dictionary<string, ICustomCondition> cachedConditions,
             TransitionNodeModel defaultNodeModel)
         {
-            var graph = new RuntimeStateGraph(stateMachine, name);
+            var graph = new RuntimeStateGraph(stateMachine, this, name);
             BuildRuntimeGraph(stateMachine, graph, cachedNodes, cachedActions, cachedConditions, defaultNodeModel);
             return graph;
         }
@@ -43,7 +43,7 @@ namespace SAS.StateMachineGraph
             if (cachedNodes.TryGetValue(this, out var node))
                 return node;
 
-            var childGraph = new RuntimeStateGraph(stateMachine, name);
+            var childGraph = new RuntimeStateGraph(stateMachine, this, name);
             var subStateMachine = new SubStateMachine(stateMachine, graph, childGraph, name);
             cachedNodes.Add(this, subStateMachine);
             BuildRuntimeGraph(stateMachine, childGraph, cachedNodes, cachedActions, cachedConditions, null);

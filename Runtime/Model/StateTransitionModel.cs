@@ -29,10 +29,35 @@ namespace SAS.StateMachineGraph
             }
 
             var sourceGraph = ResolveSourceGraph(cachedNodes);
-            var node = targetModel.GetNode(stateMachine, ResolveGraph(targetModel, cachedNodes), cachedNodes, cachedActions, cachedTriggers);
+            var node = ResolveTargetNode(targetModel, sourceGraph, stateMachine, cachedNodes, cachedActions, cachedTriggers);
             var entryOverrides = ResolveReachableTarget(sourceGraph, ref node);
             var conditions = GetConditions(stateMachine.Actor, cachedTriggers);
             return new TransitionState(node, conditions, m_HasExitTime, m_ExitTime, m_WaitForAwaitableActionsToComplete, entryOverrides);
+        }
+
+        private ITransitionNode ResolveTargetNode(
+            TransitionNodeModel targetModel,
+            RuntimeStateGraph sourceGraph,
+            StateMachine stateMachine,
+            Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
+            Dictionary<StateActionModel, object[]> cachedActions,
+            Dictionary<string, ICustomCondition> cachedTriggers)
+        {
+            // Targeting the (Up) state-machine node means re-entering the
+            // immediate parent through its Entry node, just as targeting a
+            // child state machine enters that child through its Entry node.
+            if (targetModel is StateMachineModel targetStateMachine &&
+                sourceGraph?.ParentGraph?.Model == targetStateMachine)
+            {
+                return sourceGraph.ParentGraph.EntryNode;
+            }
+
+            return targetModel.GetNode(
+                stateMachine,
+                ResolveGraph(targetModel, cachedNodes),
+                cachedNodes,
+                cachedActions,
+                cachedTriggers);
         }
 
         private RuntimeStateGraph ResolveSourceGraph(Dictionary<ScriptableObject, ITransitionNode> cachedNodes)
@@ -57,11 +82,28 @@ namespace SAS.StateMachineGraph
             if (sourceGraph == null || targetNode == null || targetNode.Graph == sourceGraph)
                 return null;
 
+            var routingGraph = sourceGraph;
+            if (!IsSameOrDescendantGraph(targetNode.Graph, sourceGraph))
+            {
+                var parentGraph = sourceGraph.ParentGraph;
+                if (parentGraph == null || !IsSameOrDescendantGraph(targetNode.Graph, parentGraph))
+                {
+                    Debug.LogError($"Transition {name} targets a node outside the source graph or its immediate parent graph.");
+                    targetNode = null;
+                    return null;
+                }
+
+                routingGraph = parentGraph;
+            }
+
+            if (targetNode.Graph == routingGraph)
+                return null;
+
             var entryOverrides = new List<TransitionEntryOverride>();
             var entryTarget = targetNode;
 
             var graph = targetNode.Graph;
-            while (graph != null && graph.ParentGraph != sourceGraph)
+            while (graph != null && graph.ParentGraph != routingGraph)
             {
                 if (graph.OwnerSubStateMachine != null)
                 {
@@ -79,6 +121,19 @@ namespace SAS.StateMachineGraph
             targetNode = graph.OwnerSubStateMachine;
 
             return entryOverrides.ToArray();
+        }
+
+        private static bool IsSameOrDescendantGraph(RuntimeStateGraph graph, RuntimeStateGraph possibleAncestor)
+        {
+            while (graph != null)
+            {
+                if (graph == possibleAncestor)
+                    return true;
+
+                graph = graph.ParentGraph;
+            }
+
+            return false;
         }
 
         private Condition[] GetConditions(Actor actor, Dictionary<string, ICustomCondition> cachedCustomConditions)

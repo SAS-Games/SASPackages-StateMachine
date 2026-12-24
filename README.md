@@ -38,6 +38,18 @@ You can also create custom conditions by implementing the ICustomeCondition inte
 
 You can then attach the custom condition to a transition by clicking on the transition and selecting the custom condition from the "Conditions" dropdown menu.
 
+## Transitioning To A Parent Graph
+
+Inside a child state machine, create a transition from a state and select the `(Up)` parent node. Like selecting a child state-machine node from its parent graph, this opens a target menu. Choose the parent state machine itself to re-enter it through its Entry/default path, a state in the immediate parent graph, or a sibling state machine and one of its nested entry targets.
+
+When the child state’s transition conditions pass, the runtime leaves the child graph and enters the selected parent destination directly. The child’s Exit node is visited only when a route actually targets it.
+
+## Root And Child Exit Behaviour
+
+Entry and Exit are pseudo-nodes. When a child graph reaches Exit, its parent state-machine node first evaluates its outgoing transitions. If none is valid, the parent graph re-enters through Entry and resolves its default state rather than remaining stopped on the completed child. When the root graph reaches Exit, it has no parent to resume, so it also automatically re-enters through Entry. Entry transitions are evaluated again and otherwise the root default node is entered.
+
+For example, a root graph containing `Entry -> Idle -> Exit` repeatedly enters Idle after the Idle-to-Exit transition completes.
+
 ## Conclusion
 
 The State Machine Tool is a powerful tool for creating state machines in your project. It allows you to easily attach actions and custom conditions to states and transitions, giving you full control over the behavior of your project.

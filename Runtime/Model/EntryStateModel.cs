@@ -34,10 +34,11 @@ namespace SAS.StateMachineGraph
             if (!cachedNodes.TryGetValue(this, out var node))
                 return;
 
-            node.TransitionStates = GetTransitions(stateMachine, cachedNodes, cachedActions, cachedConditions);
+            node.TransitionStates = GetTransitions(node.Graph, stateMachine, cachedNodes, cachedActions, cachedConditions);
         }
 
         private TransitionState[] GetTransitions(
+            RuntimeStateGraph graph,
             StateMachine stateMachine,
             Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
             Dictionary<StateActionModel, object[]> cachedActions,
@@ -48,7 +49,20 @@ namespace SAS.StateMachineGraph
 
             var transitions = new TransitionState[m_Transitions.Length];
             for (int i = 0; i < m_Transitions.Length; ++i)
-                transitions[i] = m_Transitions[i].GetTransition(stateMachine, cachedNodes, cachedActions, cachedConditions);
+            {
+                var transition = m_Transitions[i];
+                if (transition == null)
+                    continue;
+
+                var target = transition.TargetNodeModel;
+                if (target is EntryStateModel || (target is StateMachineModel machine && machine == graph.ParentGraph?.Model))
+                {
+                    Debug.LogError($"State machine '{graph.Name}' has an invalid transition '{transition.name}'. Entry cannot target another Entry node. Remove or retarget the transition in the StateMachine graph.", transition);
+                    continue;
+                }
+
+                transitions[i] = transition.GetTransition(stateMachine, cachedNodes, cachedActions, cachedConditions);
+            }
 
             return transitions;
         }

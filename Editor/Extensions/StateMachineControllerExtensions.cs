@@ -161,6 +161,9 @@ namespace SAS.StateMachineGraph.Editor
 
         internal static StateMachineModel GetStateMachineModel(this RuntimeStateMachineController runtimeStateMachineController, State state)
         {
+            if (runtimeStateMachineController == null || state == null)
+                return null;
+
             var stateMachineModels = runtimeStateMachineController.GetAllStateMachines();
             foreach(var stateMachineModel in stateMachineModels)
             {

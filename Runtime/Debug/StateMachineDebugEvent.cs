@@ -22,6 +22,8 @@ namespace SAS.StateMachineGraph
             HasTransitionResult = hasTransitionResult;
             TransitionResult = transitionResult;
             ConditionResults = conditionResults;
+            IsEntryNode = graph != null && node == graph.EntryNode;
+            IsExitNode = graph != null && node == graph.ExitNode;
         }
 
         public StateMachineDebugEventType EventType { get; }
@@ -39,5 +41,7 @@ namespace SAS.StateMachineGraph
         public bool HasTransitionResult { get; }
         public bool TransitionResult { get; }
         public StateMachineDebugConditionResult[] ConditionResults { get; }
+        public bool IsEntryNode { get; }
+        public bool IsExitNode { get; }
     }
 }

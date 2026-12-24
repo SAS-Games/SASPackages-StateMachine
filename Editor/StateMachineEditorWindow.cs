@@ -11,6 +11,7 @@ namespace SAS.StateMachineGraph.Editor
     {
         private const float DebugToolbarWidth = 430f;
         private const float ToolbarHeight = 20f;
+        private const double PseudoNodeHighlightDuration = 0.35d;
 
         protected RuntimeStateMachineController _runtimeStateMachineController;
         private StateMachineParameterEditor _parameterEditor = new StateMachineParameterEditor();
@@ -18,6 +19,7 @@ namespace SAS.StateMachineGraph.Editor
         private RuntimeStateMachineController _initializedGraphController;
 
         private List<BaseNode> _nodes = new List<BaseNode>();
+        private readonly Dictionary<string, double> _pseudoNodeHighlightUntil = new Dictionary<string, double>();
         private Actor Actor => Selection.activeGameObject?.GetComponent<Actor>();
 
         private List<StateMachineModel> _selectedChildStateMachines = new List<StateMachineModel>();
@@ -115,6 +117,7 @@ namespace SAS.StateMachineGraph.Editor
         protected void OnEnable()
         {
             StateMachineDebugSession.Instance.Changed += Repaint;
+            StateMachineDebugRuntime.EventEmitted += OnStateMachineRuntimeEvent;
             EditorApplication.pauseStateChanged += OnEditorPauseStateChanged;
             EditorApplication.playModeStateChanged += OnEditorPlayModeStateChanged;
             OnSelectionChange();
@@ -123,6 +126,7 @@ namespace SAS.StateMachineGraph.Editor
         private void OnDisable()
         {
             StateMachineDebugSession.Instance.Changed -= Repaint;
+            StateMachineDebugRuntime.EventEmitted -= OnStateMachineRuntimeEvent;
             EditorApplication.pauseStateChanged -= OnEditorPauseStateChanged;
             EditorApplication.playModeStateChanged -= OnEditorPlayModeStateChanged;
         }
@@ -134,6 +138,28 @@ namespace SAS.StateMachineGraph.Editor
 
         private void OnEditorPlayModeStateChanged(PlayModeStateChange playModeState)
         {
+            if (playModeState == PlayModeStateChange.ExitingPlayMode ||
+                playModeState == PlayModeStateChange.EnteredEditMode)
+            {
+                _pseudoNodeHighlightUntil.Clear();
+            }
+
+            Repaint();
+        }
+
+        private void OnStateMachineRuntimeEvent(StateMachineDebugEvent debugEvent)
+        {
+            if (debugEvent.EventType != StateMachineDebugEventType.NodeEnter ||
+                (!debugEvent.IsEntryNode && !debugEvent.IsExitNode))
+            {
+                return;
+            }
+
+            var key = CreatePseudoNodeHighlightKey(debugEvent.Actor, debugEvent.Graph?.Name, debugEvent.Node?.Name);
+            if (string.IsNullOrEmpty(key))
+                return;
+
+            _pseudoNodeHighlightUntil[key] = EditorApplication.timeSinceStartup + PseudoNodeHighlightDuration;
             Repaint();
         }
 
@@ -229,17 +255,24 @@ namespace SAS.StateMachineGraph.Editor
                 var targetNode = _nodes.Find(ele => ele.TargetObject == targetStateModel);
                 if (targetNode == null)
                 {
-                    //check if target state belongs to any childStateMachine
-                    if (sourceNode is AnyStateNode)
-                        continue;
-                    foreach (BaseNode node in _nodes)
+                    if (IsTargetInParentHierarchy(targetStateModel))
                     {
-                        if (node is StateMachineNode stateMachineNode)
+                        targetNode = _nodes.Find(node => node is ParentStateMachineNode);
+                    }
+                    else
+                    {
+                        // Check if the target state belongs to a child state machine.
+                        if (sourceNode is AnyStateNode)
+                            continue;
+                        foreach (BaseNode node in _nodes)
                         {
-                            if (targetStateModel is StateModel stateModel && stateMachineNode.Value.Contains(stateModel))
+                            if (node is StateMachineNode stateMachineNode && !(node is ParentStateMachineNode))
                             {
-                                targetNode = node;
-                                break;
+                                if (targetStateModel is StateModel stateModel && stateMachineNode.Value.Contains(stateModel))
+                                {
+                                    targetNode = node;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -577,6 +610,13 @@ namespace SAS.StateMachineGraph.Editor
             if (IsGraphReadOnly)
                 return;
 
+            if (targetNode is ParentStateMachineNode parentStateMachineNode)
+            {
+                MakeTransitionToParentStateMachine(parentStateMachineNode);
+                Repaint();
+                return;
+            }
+
             if (targetNode is StateMachineNode stateMachineNode && !(targetNode is ParentStateMachineNode))
             {
                 MakeTransitionToStateMachine(stateMachineNode);
@@ -602,6 +642,74 @@ namespace SAS.StateMachineGraph.Editor
             AddStateTargetMenuItems(genericMenu, targetNode, targetNode.Value, "States");
             AddStateMachineTargetMenuItems(genericMenu, targetNode, targetNode.Value, "StateMachines");
             genericMenu.ShowAsContext();
+        }
+
+        private void MakeTransitionToParentStateMachine(ParentStateMachineNode targetNode)
+        {
+            if (IsGraphReadOnly || _transition.SourceNodeModel == null)
+                return;
+
+            var parentStateMachine = SelectedStateMachineModel?.GetParent();
+            if (parentStateMachine == null)
+                return;
+
+            var genericMenu = new GenericMenu();
+
+            var parentTarget = new GUIContent($"State Machines/{parentStateMachine.name}");
+            if (_transition.SourceNodeModel is EntryStateModel)
+                genericMenu.AddDisabledItem(parentTarget);
+            else
+                genericMenu.AddItem(parentTarget, false, () => MakeTranstion(targetNode, parentStateMachine));
+
+            var parentStates = parentStateMachine.GetStates();
+            for (int i = 0; i < parentStates.Count; ++i)
+            {
+                var state = parentStates[i];
+                genericMenu.AddItem(new GUIContent($"States/{state.name}"), false, () => MakeTranstion(targetNode, state));
+            }
+
+            var siblingStateMachines = parentStateMachine.GetChildStateMachines();
+            for (int i = 0; i < siblingStateMachines.Count; ++i)
+            {
+                var siblingStateMachine = siblingStateMachines[i];
+                if (siblingStateMachine == SelectedStateMachineModel)
+                    continue;
+
+                AddParentStateMachineTargetMenuItems(
+                    genericMenu,
+                    targetNode,
+                    siblingStateMachine,
+                    $"State Machines/{siblingStateMachine.name}");
+            }
+
+            genericMenu.ShowAsContext();
+        }
+
+        private void AddParentStateMachineTargetMenuItems(
+            GenericMenu genericMenu,
+            BaseNode targetNode,
+            StateMachineModel stateMachineModel,
+            string path)
+        {
+            genericMenu.AddItem(new GUIContent($"{path}/Enter Default"), false, () => MakeTranstion(targetNode, stateMachineModel));
+
+            var states = stateMachineModel.GetStates();
+            for (int i = 0; i < states.Count; ++i)
+            {
+                var state = states[i];
+                genericMenu.AddItem(new GUIContent($"{path}/States/{state.name}"), false, () => MakeTranstion(targetNode, state));
+            }
+
+            var childStateMachines = stateMachineModel.GetChildStateMachines();
+            for (int i = 0; i < childStateMachines.Count; ++i)
+            {
+                var childStateMachine = childStateMachines[i];
+                AddParentStateMachineTargetMenuItems(
+                    genericMenu,
+                    targetNode,
+                    childStateMachine,
+                    $"{path}/State Machines/{childStateMachine.name}");
+            }
         }
 
         private void AddStateTargetMenuItems(GenericMenu genericMenu, BaseNode targetNode, StateMachineModel stateMachineModel, string path)
@@ -657,6 +765,34 @@ namespace SAS.StateMachineGraph.Editor
                 return exitStateNode.Value;
 
             return null;
+        }
+
+        private bool IsTargetInParentHierarchy(TransitionNodeModel targetNodeModel)
+        {
+            if (targetNodeModel == null || SelectedStateMachineModel == null)
+                return false;
+
+            var parentStateMachine = SelectedStateMachineModel.GetParent();
+            if (parentStateMachine == null)
+                return false;
+
+            if (targetNodeModel is StateModel stateModel)
+                return parentStateMachine.Contains(stateModel) && !SelectedStateMachineModel.Contains(stateModel);
+
+            if (!(targetNodeModel is StateMachineModel targetStateMachine))
+                return false;
+
+            if (targetStateMachine == parentStateMachine)
+                return true;
+
+            var parentDescendants = parentStateMachine.GetStateMachineRecursivily();
+            if (!parentDescendants.Contains(targetStateMachine))
+                return false;
+
+            if (targetStateMachine == SelectedStateMachineModel)
+                return false;
+
+            return !SelectedStateMachineModel.GetStateMachineRecursivily().Contains(targetStateMachine);
         }
 
         private void RemoveStateMachineNode(StateMachineNode stateMachineNode)
@@ -753,7 +889,8 @@ namespace SAS.StateMachineGraph.Editor
             if (Actor == null)
                 return;
 
-            var stateMachineModel = _runtimeStateMachineController.GetStateMachineModel(Actor?.CurrentState);
+            var currentState = Actor.CurrentState;
+            var stateMachineModel = _runtimeStateMachineController.GetStateMachineModel(currentState);
             StateMachineNode currentStateMachineNode = null;
             foreach (var node in _nodes)
             {
@@ -779,9 +916,32 @@ namespace SAS.StateMachineGraph.Editor
             foreach (var node in _nodes)
             {
                 if (node is StateNode stateNode)
-                    stateNode.IsFocused = stateNode.Value?.State.Name == Actor?.CurrentState.Name;
+                    stateNode.IsFocused = currentState != null && stateNode.Value?.State == currentState;
+                else if (node is EntryStateNode || node is ExitStateNode)
+                    node.IsFocused = IsPseudoNodeHighlighted(Actor, SelectedStateMachineModel?.name, node.TargetObject?.name);
             }
 
+        }
+
+        private bool IsPseudoNodeHighlighted(Actor actor, string graphName, string nodeName)
+        {
+            var key = CreatePseudoNodeHighlightKey(actor, graphName, nodeName);
+            if (string.IsNullOrEmpty(key) || !_pseudoNodeHighlightUntil.TryGetValue(key, out var highlightUntil))
+                return false;
+
+            if (EditorApplication.timeSinceStartup <= highlightUntil)
+                return true;
+
+            _pseudoNodeHighlightUntil.Remove(key);
+            return false;
+        }
+
+        private static string CreatePseudoNodeHighlightKey(Actor actor, string graphName, string nodeName)
+        {
+            if (actor == null || string.IsNullOrEmpty(graphName) || string.IsNullOrEmpty(nodeName))
+                return string.Empty;
+
+            return $"{actor.GetInstanceID()}/{graphName}/{nodeName}";
         }
     }
 }

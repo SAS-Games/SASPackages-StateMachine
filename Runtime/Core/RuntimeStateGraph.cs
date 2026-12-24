@@ -2,16 +2,16 @@ namespace SAS.StateMachineGraph
 {
     public sealed class RuntimeStateGraph
     {
-        private const int MaxTransientTransitionDepth = 32;
-
-        internal RuntimeStateGraph(StateMachine stateMachine, string name)
+        internal RuntimeStateGraph(StateMachine stateMachine, StateMachineModel model, string name)
         {
             StateMachine = stateMachine;
+            Model = model;
             Name = name;
         }
 
         internal StateMachine StateMachine { get; }
-        internal string Name { get; }
+        internal StateMachineModel Model { get; }
+        public string Name { get; }
         internal ITransitionNode EntryNode { get; set; }
         internal ITransitionNode ExitNode { get; set; }
         internal ITransitionNode DefaultNode { get; set; }
@@ -27,7 +27,7 @@ namespace SAS.StateMachineGraph
             IsComplete = false;
             NextNode = null;
             SetCurrentNode(entryOverride != null && entryOverride.Graph == this ? entryOverride : EntryNode ?? DefaultNode);
-            ResolveTransientNodes();
+            ResolveEntryNode();
         }
 
         internal void SetCurrentNode(ITransitionNode node)
@@ -38,17 +38,46 @@ namespace SAS.StateMachineGraph
             IsComplete = CurrentNode == ExitNode;
         }
 
-        internal void QueueTransition(ITransitionNode node, TransitionState transitionState = null, ITransitionNode sourceNode = null)
+        internal void QueueTransition(
+            ITransitionNode node,
+            TransitionState transitionState = null,
+            ITransitionNode sourceNode = null,
+            bool notifyTransition = true)
         {
+            if (node == null)
+                return;
+
+            if (node.Graph != this)
+            {
+                if (OwnerSubStateMachine == null || node.Graph != ParentGraph)
+                    return;
+
+                OwnerSubStateMachine.QueueParentTransition(node, transitionState);
+                if (notifyTransition)
+                    StateMachineDebugRuntime.NotifyTransitionTaken(StateMachine.Actor, this, sourceNode ?? CurrentNode, transitionState, node);
+                return;
+            }
+
             NextNode = node;
-            StateMachineDebugRuntime.NotifyTransitionTaken(StateMachine.Actor, this, sourceNode ?? CurrentNode, transitionState, node);
+            if (notifyTransition)
+                StateMachineDebugRuntime.NotifyTransitionTaken(StateMachine.Actor, this, sourceNode ?? CurrentNode, transitionState, node);
         }
 
         internal void OnEarlyUpdate()
         {
             ApplyQueuedTransition();
+
+            // A root graph has no parent to resume after Exit. Match Unity
+            // Animator's layer behavior by re-entering it through Entry.
+            // Nested graphs remain complete so their parent can route onward.
+            if (IsComplete && ParentGraph == null)
+            {
+                Enter();
+                return;
+            }
+
             CurrentNode?.OnEarlyUpdate();
-            ResolveTransientNodes();
+            ResolveEntryNode();
         }
 
         internal void OnFixedUpdate()
@@ -82,6 +111,15 @@ namespace SAS.StateMachineGraph
 
         private void ApplyQueuedTransition()
         {
+            if (OwnerSubStateMachine?.HasQueuedParentTransition == true)
+            {
+                // Retire the child before its owner hands off to the selected parent destination.
+                CurrentNode = null;
+                NextNode = null;
+                IsComplete = true;
+                return;
+            }
+
             if (NextNode == null)
                 return;
 
@@ -89,17 +127,13 @@ namespace SAS.StateMachineGraph
             NextNode = null;
         }
 
-        private void ResolveTransientNodes()
+        private void ResolveEntryNode()
         {
-            int guard = 0;
-            while (CurrentNode is EntryNode && guard++ < MaxTransientTransitionDepth)
-            {
-                CurrentNode.TryTransition();
-                if (NextNode == null)
-                    break;
+            if (CurrentNode is not EntryNode entryNode)
+                return;
 
-                ApplyQueuedTransition();
-            }
+            entryNode.TryTransition();
+            ApplyQueuedTransition();
         }
     }
 }

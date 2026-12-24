@@ -92,8 +92,10 @@ namespace SAS.StateMachineGraph.Editor
 
         private void AddTransition()
         {
+            if (!SourceNodeModel.TryAddStateTransition(_runtimeStateMachineController, TargetNodeModel))
+                return;
+
             _transitions.Add(new Connection(_startPort.node, _endPort.node, SourceNodeModel, TargetNodeModel, RemoveTransition));
-            SourceNodeModel.AddStateTransition(_runtimeStateMachineController, TargetNodeModel);
         }
 
         private void RemoveTransition(Connection connection)

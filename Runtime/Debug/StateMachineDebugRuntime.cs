@@ -8,7 +8,6 @@ namespace SAS.StateMachineGraph
     {
         public static event Action<StateMachineDebugEvent> EventEmitted;
 
-        [Conditional("STATE_MACHINE_DEBUG")]
         internal static void NotifyNodeEnter(Actor actor, RuntimeStateGraph graph, ITransitionNode node)
         {
             if (node == null)

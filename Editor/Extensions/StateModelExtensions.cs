@@ -32,12 +32,25 @@ namespace SAS.StateMachineGraph.Editor
 
         public static void AddStateTransition(this TransitionNodeModel sourceStateModel, RuntimeStateMachineController runtimeStateMachineController, TransitionNodeModel targerStateModel)
         {
-            if (!runtimeStateMachineController.IsAssetBacked() || sourceStateModel == null || targerStateModel == null)
-                return;
+            sourceStateModel.TryAddStateTransition(runtimeStateMachineController, targerStateModel);
+        }
 
-            var transitionStateModel = sourceStateModel.CreateStateTransitionModel(runtimeStateMachineController, targerStateModel);
+        internal static bool TryAddStateTransition(this TransitionNodeModel sourceStateModel, RuntimeStateMachineController runtimeStateMachineController, TransitionNodeModel targetStateModel)
+        {
+            if (!runtimeStateMachineController.IsAssetBacked() || sourceStateModel == null || targetStateModel == null)
+                return false;
+
+            if (sourceStateModel is EntryStateModel entry &&
+                (targetStateModel is EntryStateModel ||
+                 (targetStateModel is StateMachineModel machine && machine.GetChildStateMachines().Exists(child => child.GetEntryNode() == entry))))
+            {
+                Debug.LogError("Entry cannot target an Entry node. Choose a state or a different state machine.", sourceStateModel);
+                return false;
+            }
+
+            var transitionStateModel = sourceStateModel.CreateStateTransitionModel(runtimeStateMachineController, targetStateModel);
             if (transitionStateModel == null)
-                return;
+                return false;
 
             var transitionStateModelSO = new SerializedObject(transitionStateModel);
             var sourceNode = transitionStateModelSO.FindProperty(SourceNodeVar);
@@ -45,9 +58,9 @@ namespace SAS.StateMachineGraph.Editor
             var sourceState = transitionStateModelSO.FindProperty(SourceStateVar);
             var targetState = transitionStateModelSO.FindProperty(TargetStateVar);
             sourceNode.objectReferenceValue = sourceStateModel;
-            targetNode.objectReferenceValue = targerStateModel;
+            targetNode.objectReferenceValue = targetStateModel;
             sourceState.objectReferenceValue = sourceStateModel as StateModel;
-            targetState.objectReferenceValue = targerStateModel as StateModel;
+            targetState.objectReferenceValue = targetStateModel as StateModel;
             transitionStateModelSO.ApplyModifiedProperties();
 
             var conditions = transitionStateModelSO.FindProperty("m_Conditions");
@@ -59,6 +72,7 @@ namespace SAS.StateMachineGraph.Editor
             element.objectReferenceValue = transitionStateModel;
             stateTranstionsList.serializedObject.ApplyModifiedProperties();
             sourceStateModel.serializedObject().ApplyModifiedProperties();
+            return true;
         }
 
         private static StateTransitionModel CreateStateTransitionModel(this TransitionNodeModel sourceStateModel, RuntimeStateMachineController runtimeStateMachineController, TransitionNodeModel targerStateModel)

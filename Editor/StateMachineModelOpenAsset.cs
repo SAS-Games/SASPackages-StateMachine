@@ -9,13 +9,15 @@ namespace SAS.StateMachineGraph.Editor
         public static bool OpenStateMachineGraph(int instanceID, int line)
         {
 #if UNITY_6000_3_OR_NEWER
-            var stateMachineController = EditorUtility.EntityIdToObject(instanceID);
+            var selectedObject = EditorUtility.EntityIdToObject(instanceID);
 #else
-         var stateMachineController = EditorUtility.InstanceIDToObject(instanceID);
+            var selectedObject = EditorUtility.InstanceIDToObject(instanceID);
 #endif
-            if(stateMachineController.GetType() == typeof(RuntimeStateMachineController))
-                StateMachineEditorWindow.ShowBehaviourGraphEditor(stateMachineController as RuntimeStateMachineController);
-            return false;
+            if (selectedObject is not RuntimeStateMachineController stateMachineController)
+                return false;
+
+            StateMachineEditorWindow.ShowBehaviourGraphEditor(stateMachineController);
+            return true;
         }
     }
 }
