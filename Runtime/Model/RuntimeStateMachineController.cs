@@ -49,6 +49,9 @@ namespace SAS.StateMachineGraph
             stateMachine.SetRootGraph(rootGraph);
             stateMachine.DefaultNode = rootGraph.DefaultNode;
 
+            if (m_AnyStateModel != null)
+                stateMachine.AnyState = m_AnyStateModel.GetState(stateMachine, rootGraph, cachedNodes, cachedActions, cachedTriggers);
+
             foreach (var pair in cachedNodes)
             {
                 stateMachine.nodes.Add(pair.Value);
@@ -60,19 +63,15 @@ namespace SAS.StateMachineGraph
                 }
             }
 
-            if (m_AnyStateModel != null)
-            {
-                var state = m_AnyStateModel.GetState(stateMachine, rootGraph, cachedNodes, cachedActions, cachedTriggers);
-                m_AnyStateModel.InitializeTransitions(stateMachine, cachedNodes, cachedActions, cachedTriggers);
-                if (!stateMachine.states.Contains(state))
-                    stateMachine.states.Add(state);
-                if (!stateMachine.nodes.Contains(state))
-                    stateMachine.nodes.Add(state);
-                stateMachine.AnyState = state;
-            }
-
             if (stateMachine.DefaultState == null)
                 stateMachine.DefaultState = stateMachine.DefaultNode?.ActiveState;
+
+            // Resolve cross-graph targets only after the full hierarchy has been registered.
+            foreach (var pair in cachedNodes)
+            {
+                if (pair.Key is TransitionNodeModel model)
+                    model.InitializeTransitions(stateMachine, cachedNodes, cachedTriggers);
+            }
 
             return stateMachine;
         }

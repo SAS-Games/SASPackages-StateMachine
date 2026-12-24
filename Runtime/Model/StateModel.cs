@@ -64,7 +64,7 @@ namespace SAS.StateMachineGraph
 			return state;
 		}
 
-		internal override void InitializeTransitions(StateMachine stateMachine, Dictionary<ScriptableObject, ITransitionNode> cachedNodes, Dictionary<StateActionModel, object[]> cachedActions, Dictionary<string, ICustomCondition> cachedConditions)
+		internal override void InitializeTransitions(StateMachine stateMachine, Dictionary<ScriptableObject, ITransitionNode> cachedNodes, Dictionary<string, ICustomCondition> cachedConditions)
 		{
 			if (!cachedNodes.TryGetValue(this, out var node))
 				return;
@@ -72,7 +72,7 @@ namespace SAS.StateMachineGraph
 			var state = (State)node;
 			state._stateEnterEventForCustomTriggers.Clear();
 			state._stateExitEventForCustomTriggers.Clear();
-			state._transitionStates = GetTransitions(m_Transitions, stateMachine, cachedNodes, cachedActions, cachedConditions);
+			state._transitionStates = GetTransitions(m_Transitions, stateMachine, cachedNodes, cachedConditions);
 			foreach (var transitionState in state._transitionStates)
 			{
 				transitionState.StateEventForCustomTrigger(
@@ -83,7 +83,7 @@ namespace SAS.StateMachineGraph
 		}
 
 
-		private TransitionState[] GetTransitions(StateTransitionModel[] transitionModels, StateMachine stateMachine, Dictionary<ScriptableObject, ITransitionNode> cachedNodes, Dictionary<StateActionModel, object[]> cachedActions, Dictionary<string, ICustomCondition> cachedConditions)
+		private TransitionState[] GetTransitions(StateTransitionModel[] transitionModels, StateMachine stateMachine, Dictionary<ScriptableObject, ITransitionNode> cachedNodes, Dictionary<string, ICustomCondition> cachedConditions)
 		{
 			if (transitionModels == null)
 				return new TransitionState[0];
@@ -91,7 +91,7 @@ namespace SAS.StateMachineGraph
 			int count = transitionModels.Length;
 			var transitions = new TransitionState[count];
 			for (int i = 0; i < count; i++)
-				transitions[i] = transitionModels[i].GetTransition(stateMachine, cachedNodes, cachedActions, cachedConditions);
+				transitions[i] = transitionModels[i].GetTransition(stateMachine, cachedNodes, cachedConditions);
 
 			return transitions;
 		}

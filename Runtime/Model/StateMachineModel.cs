@@ -53,13 +53,12 @@ namespace SAS.StateMachineGraph
         internal override void InitializeTransitions(
             StateMachine stateMachine,
             Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
-            Dictionary<StateActionModel, object[]> cachedActions,
             Dictionary<string, ICustomCondition> cachedConditions)
         {
             if (!cachedNodes.TryGetValue(this, out var node))
                 return;
 
-            node.TransitionStates = GetTransitions(m_Transitions, stateMachine, cachedNodes, cachedActions, cachedConditions);
+            node.TransitionStates = GetTransitions(m_Transitions, stateMachine, cachedNodes, cachedConditions);
         }
 
         private void BuildRuntimeGraph(
@@ -81,12 +80,6 @@ namespace SAS.StateMachineGraph
             var localNodeModels = GetLocalNodeModels();
             for (int i = 0; i < localNodeModels.Count; ++i)
                 localNodeModels[i].GetNode(stateMachine, graph, cachedNodes, cachedActions, cachedConditions);
-
-            for (int i = 0; i < localNodeModels.Count; ++i)
-                localNodeModels[i].InitializeTransitions(stateMachine, cachedNodes, cachedActions, cachedConditions);
-
-            m_EntryNode?.InitializeTransitions(stateMachine, cachedNodes, cachedActions, cachedConditions);
-            m_ExitNode?.InitializeTransitions(stateMachine, cachedNodes, cachedActions, cachedConditions);
 
             graph.DefaultNode = ResolveDefaultNode(graph, defaultNodeModel, localNodeModels, cachedNodes);
             if (graph.EntryNode is EntryNode entryNode)
@@ -141,7 +134,6 @@ namespace SAS.StateMachineGraph
             StateTransitionModel[] transitionModels,
             StateMachine stateMachine,
             Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
-            Dictionary<StateActionModel, object[]> cachedActions,
             Dictionary<string, ICustomCondition> cachedConditions)
         {
             if (transitionModels == null)
@@ -149,7 +141,7 @@ namespace SAS.StateMachineGraph
 
             var transitions = new TransitionState[transitionModels.Length];
             for (int i = 0; i < transitionModels.Length; ++i)
-                transitions[i] = transitionModels[i].GetTransition(stateMachine, cachedNodes, cachedActions, cachedConditions);
+                transitions[i] = transitionModels[i].GetTransition(stateMachine, cachedNodes, cachedConditions);
 
             return transitions;
         }

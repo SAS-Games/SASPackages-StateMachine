@@ -6,7 +6,8 @@ namespace SAS.StateMachineGraph.Editor
 {
     public class StateTransitionEditor
     {
-        private List<Connection> _transitions = new List<Connection>();
+        private readonly Dictionary<(BaseNode Start, BaseNode End), List<Connection>> _transitions =
+            new Dictionary<(BaseNode Start, BaseNode End), List<Connection>>();
         private Port _endPort;
         private Port _startPort;
 
@@ -20,28 +21,27 @@ namespace SAS.StateMachineGraph.Editor
 
         public void DrawConnections()
         {
-            if (_transitions != null)
+            foreach (var pair in _transitions)
             {
-                for (int i = 0; i < _transitions.Count; i++)
-                    _transitions[i].Draw();
+                var (start, end) = pair.Key;
+                bool hasReciprocal = start != end && _transitions.ContainsKey((end, start));
+                pair.Value[0].Draw(hasReciprocal, pair.Value.Count > 1);
             }
         }
 
         public void DrawDebugOverlays(Actor actor, string graphName)
         {
-            if (_transitions != null)
-            {
-                for (int i = 0; i < _transitions.Count; i++)
-                    _transitions[i].DrawDebugOverlay(actor, graphName);
-            }
+            foreach (var routes in _transitions.Values)
+                routes[0].DrawDebugOverlay(actor, graphName);
         }
 
         public void ProcessConnectionEvents(Event e, bool isReadOnlyMode)
         {
-            if (_transitions != null)
+            foreach (var routes in _transitions.Values)
             {
-                for (int i = 0; i < _transitions.Count; i++)
-                    _transitions[i].ProcessMouseEvent(e, isReadOnlyMode);
+                routes[0].ProcessMouseEvent(e, isReadOnlyMode, routes);
+                if (e.type == EventType.Used)
+                    break;
             }
         }
 
@@ -87,7 +87,18 @@ namespace SAS.StateMachineGraph.Editor
 
         public void Add(BaseNode sourceNode, BaseNode targetNode, TransitionNodeModel sourceNodeModel, TransitionNodeModel targetNodeModel)
         {
-            _transitions.Add(new Connection(sourceNode, targetNode, sourceNodeModel, targetNodeModel, RemoveTransition));
+            if (sourceNode == null || targetNode == null)
+                return;
+
+            var endpoints = (sourceNode, targetNode);
+            if (!_transitions.TryGetValue(endpoints, out var routes))
+            {
+                routes = new List<Connection>();
+                _transitions.Add(endpoints, routes);
+            }
+
+            if (!routes.Exists(route => route.SourceNodeModel == sourceNodeModel && route.TargetNodeModel == targetNodeModel))
+                routes.Add(new Connection(sourceNode, targetNode, sourceNodeModel, targetNodeModel, RemoveTransition));
         }
 
         private void AddTransition()
@@ -95,7 +106,7 @@ namespace SAS.StateMachineGraph.Editor
             if (!SourceNodeModel.TryAddStateTransition(_runtimeStateMachineController, TargetNodeModel))
                 return;
 
-            _transitions.Add(new Connection(_startPort.node, _endPort.node, SourceNodeModel, TargetNodeModel, RemoveTransition));
+            Add(_startPort.node, _endPort.node, SourceNodeModel, TargetNodeModel);
         }
 
         private void RemoveTransition(Connection connection)
@@ -104,24 +115,26 @@ namespace SAS.StateMachineGraph.Editor
                 return;
 
             connection.SourceNodeModel.ClearConnection(connection.TargetNodeModel);
-            _transitions.Remove(connection);
+            var endpoints = (connection.StartNode, connection.EndNode);
+            if (_transitions.TryGetValue(endpoints, out var routes))
+            {
+                routes.Remove(connection);
+                if (routes.Count == 0)
+                    _transitions.Remove(endpoints);
+            }
         }
 
         public void ClearNodeConnection(BaseNode node)
         {
-            if (_transitions != null)
+            var connectionsToRemove = new List<(BaseNode Start, BaseNode End)>();
+            foreach (var endpoints in _transitions.Keys)
             {
-                List<Connection> connectionsToRemove = new List<Connection>();
-
-                for (int i = 0; i < _transitions.Count; i++)
-                {
-                    if (_transitions[i].EndNode == node || _transitions[i].StartNode == node)
-                        connectionsToRemove.Add(_transitions[i]);
-                }
-
-                for (int i = 0; i < connectionsToRemove.Count; i++)
-                    _transitions.Remove(connectionsToRemove[i]);
+                if (endpoints.Start == node || endpoints.End == node)
+                    connectionsToRemove.Add(endpoints);
             }
+
+            foreach (var endpoints in connectionsToRemove)
+                _transitions.Remove(endpoints);
         }
 
         public void ClearConnectionSelection()

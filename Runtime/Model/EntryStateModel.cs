@@ -28,20 +28,18 @@ namespace SAS.StateMachineGraph
         internal override void InitializeTransitions(
             StateMachine stateMachine,
             Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
-            Dictionary<StateActionModel, object[]> cachedActions,
             Dictionary<string, ICustomCondition> cachedConditions)
         {
             if (!cachedNodes.TryGetValue(this, out var node))
                 return;
 
-            node.TransitionStates = GetTransitions(node.Graph, stateMachine, cachedNodes, cachedActions, cachedConditions);
+            node.TransitionStates = GetTransitions(node.Graph, stateMachine, cachedNodes, cachedConditions);
         }
 
         private TransitionState[] GetTransitions(
             RuntimeStateGraph graph,
             StateMachine stateMachine,
             Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
-            Dictionary<StateActionModel, object[]> cachedActions,
             Dictionary<string, ICustomCondition> cachedConditions)
         {
             if (m_Transitions == null)
@@ -61,7 +59,7 @@ namespace SAS.StateMachineGraph
                     continue;
                 }
 
-                transitions[i] = transition.GetTransition(stateMachine, cachedNodes, cachedActions, cachedConditions);
+                transitions[i] = transition.GetTransition(stateMachine, cachedNodes, cachedConditions);
             }
 
             return transitions;

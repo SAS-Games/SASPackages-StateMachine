@@ -30,7 +30,6 @@ namespace SAS.StateMachineGraph
         internal override void InitializeTransitions(
             StateMachine stateMachine,
             Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
-            Dictionary<StateActionModel, object[]> cachedActions,
             Dictionary<string, ICustomCondition> cachedConditions)
         {
             if (cachedNodes.TryGetValue(this, out var node))

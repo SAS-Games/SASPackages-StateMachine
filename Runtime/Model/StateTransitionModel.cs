@@ -19,7 +19,7 @@ namespace SAS.StateMachineGraph
         public TransitionNodeModel SourceNodeModel => m_SourceNode != null ? m_SourceNode : m_SourceState;
         public TransitionNodeModel TargetNodeModel => m_TargetNode != null ? m_TargetNode : m_TargetState;
 
-        internal TransitionState GetTransition(StateMachine stateMachine, Dictionary<ScriptableObject, ITransitionNode> cachedNodes, Dictionary<StateActionModel, object[]> cachedActions, Dictionary<string, ICustomCondition> cachedTriggers)
+        internal TransitionState GetTransition(StateMachine stateMachine, Dictionary<ScriptableObject, ITransitionNode> cachedNodes, Dictionary<string, ICustomCondition> cachedTriggers)
         {
             var targetModel = TargetNodeModel;
             if (targetModel == null)
@@ -29,7 +29,7 @@ namespace SAS.StateMachineGraph
             }
 
             var sourceGraph = ResolveSourceGraph(cachedNodes);
-            var node = ResolveTargetNode(targetModel, sourceGraph, stateMachine, cachedNodes, cachedActions, cachedTriggers);
+            var node = ResolveTargetNode(targetModel, sourceGraph, cachedNodes);
             var entryOverrides = ResolveReachableTarget(sourceGraph, ref node);
             var conditions = GetConditions(stateMachine.Actor, cachedTriggers);
             return new TransitionState(node, conditions, m_HasExitTime, m_ExitTime, m_WaitForAwaitableActionsToComplete, entryOverrides);
@@ -38,10 +38,7 @@ namespace SAS.StateMachineGraph
         private ITransitionNode ResolveTargetNode(
             TransitionNodeModel targetModel,
             RuntimeStateGraph sourceGraph,
-            StateMachine stateMachine,
-            Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
-            Dictionary<StateActionModel, object[]> cachedActions,
-            Dictionary<string, ICustomCondition> cachedTriggers)
+            Dictionary<ScriptableObject, ITransitionNode> cachedNodes)
         {
             // Targeting the (Up) state-machine node means re-entering the
             // immediate parent through its Entry node, just as targeting a
@@ -52,26 +49,15 @@ namespace SAS.StateMachineGraph
                 return sourceGraph.ParentGraph.EntryNode;
             }
 
-            return targetModel.GetNode(
-                stateMachine,
-                ResolveGraph(targetModel, cachedNodes),
-                cachedNodes,
-                cachedActions,
-                cachedTriggers);
+            if (cachedNodes.TryGetValue(targetModel, out var targetNode))
+                return targetNode;
+
+            Debug.LogError($"Transition '{name}' targets '{targetModel.name}', which is not registered in this controller.", this);
+            return null;
         }
 
         private RuntimeStateGraph ResolveSourceGraph(Dictionary<ScriptableObject, ITransitionNode> cachedNodes)
         {
-            return SourceNodeModel != null && cachedNodes.TryGetValue(SourceNodeModel, out var sourceNode)
-                ? sourceNode.Graph
-                : null;
-        }
-
-        private RuntimeStateGraph ResolveGraph(TransitionNodeModel targetModel, Dictionary<ScriptableObject, ITransitionNode> cachedNodes)
-        {
-            if (targetModel != null && cachedNodes.TryGetValue(targetModel, out var cachedNode))
-                return cachedNode.Graph;
-
             return SourceNodeModel != null && cachedNodes.TryGetValue(SourceNodeModel, out var sourceNode)
                 ? sourceNode.Graph
                 : null;

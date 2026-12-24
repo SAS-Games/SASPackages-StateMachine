@@ -15,7 +15,6 @@ namespace SAS.StateMachineGraph
         internal abstract void InitializeTransitions(
             StateMachine stateMachine,
             Dictionary<ScriptableObject, ITransitionNode> cachedNodes,
-            Dictionary<StateActionModel, object[]> cachedActions,
             Dictionary<string, ICustomCondition> cachedConditions);
     }
 }

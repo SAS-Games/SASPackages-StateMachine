@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -31,7 +32,7 @@ namespace SAS.StateMachineGraph.Editor
             _removeConnection = removeConnection;
         }
 
-        private void DrawConnection()
+        internal void Draw(bool hasReciprocal, bool hasMultipleRoutes)
         {
             _hasLine = false;
             _isInverted = false;
@@ -54,7 +55,7 @@ namespace SAS.StateMachineGraph.Editor
                 direction = Vector2.right;
 
             direction.Normalize();
-            var offset = GetReciprocalOffset(direction);
+            var offset = hasReciprocal ? new Vector2(-direction.y, direction.x) * ReciprocalConnectionOffset : Vector2.zero;
 
             var sourceOrigin = sourceCenter + offset;
             var targetOrigin = targetCenter + offset;
@@ -63,7 +64,7 @@ namespace SAS.StateMachineGraph.Editor
             _linePoints = new[] { ToVector3(_startPos), ToVector3(_endPos) };
 
             DrawLinePoints();
-            DrawArrow();
+            DrawArrow(hasMultipleRoutes);
 
             _hasLine = true;
         }
@@ -93,11 +94,11 @@ namespace SAS.StateMachineGraph.Editor
             _hasLine = true;
         }
 
-        private void DrawArrow()
+        private void DrawArrow(bool hasMultipleRoutes)
         {
-            if (SourceNodeModel != null &&
+            if (hasMultipleRoutes || (SourceNodeModel != null &&
                 TargetNodeModel != null &&
-                SourceNodeModel.GetTransitionCount(TargetNodeModel) > 1)
+                SourceNodeModel.GetTransitionCount(TargetNodeModel) > 1))
             {
                 EditorUtilities.DrawTrippleArrow(_startPos, _endPos, false);
             }
@@ -105,15 +106,6 @@ namespace SAS.StateMachineGraph.Editor
             {
                 EditorUtilities.DrawArrow(_startPos, _endPos, false);
             }
-        }
-
-        private Vector2 GetReciprocalOffset(Vector2 direction)
-        {
-            if (!HasReciprocalTransition())
-                return Vector2.zero;
-
-            var perpendicular = new Vector2(-direction.y, direction.x);
-            return perpendicular * ReciprocalConnectionOffset;
         }
 
         private bool HasReciprocalTransition()
@@ -184,7 +176,7 @@ namespace SAS.StateMachineGraph.Editor
 
         public void Draw()
         {
-            DrawConnection();
+            Draw(HasReciprocalTransition(), false);
         }
 
         internal void DrawDebugOverlay(Actor actor, string graphName)
@@ -197,47 +189,61 @@ namespace SAS.StateMachineGraph.Editor
 
         public void ProcessMouseEvent(Event e, bool isReadOnlyMode)
         {
-            if (!_hasLine || _linePoints == null)
+            ProcessMouseEvent(e, isReadOnlyMode, null);
+        }
+
+        internal void ProcessMouseEvent(Event e, bool isReadOnlyMode, IReadOnlyList<Connection> routes)
+        {
+            if (!_hasLine || _linePoints == null || DistanceToPolyLine(e.mousePosition, _linePoints) >= 10)
                 return;
 
-            ProcessMouseEvent(e, isReadOnlyMode, _linePoints);
+            if (e.type == EventType.MouseDown && e.button == 0)
+            {
+                if (routes != null && routes.Count > 1)
+                    ShowRouteMenu(routes, false);
+                else
+                    SelectTransition();
+
+                e.Use();
+            }
+            else if (e.type == EventType.MouseUp && e.button == 1 && !isReadOnlyMode)
+            {
+                ShowRouteMenu(routes, true);
+                e.Use();
+            }
         }
 
-        private void ProcessMouseEvent(Event e, bool isReadOnlyMode, Vector3[] points)
+        private void SelectTransition()
         {
-            if (DistanceToPolyLine(e.mousePosition, points) < 10)
+            var transition = SourceNodeModel.GetTransitionStateModel(TargetNodeModel);
+            if (transition == null)
+                return;
 
-                switch (e.type)
+            StateTransitionInspector.SelectedTransitionIndex = SourceNodeModel.GetTransitionStateIndex(TargetNodeModel);
+            Selection.activeObject = transition;
+            StartNode.IsFocused = false;
+        }
+
+        private void ShowRouteMenu(IReadOnlyList<Connection> routes, bool clear)
+        {
+            var menu = new GenericMenu { allowDuplicateNames = true };
+            if (routes == null || routes.Count == 1)
+            {
+                menu.AddItem(new GUIContent("Clear Connection"), false, () => _removeConnection?.Invoke(this));
+            }
+            else
+            {
+                foreach (var route in routes)
                 {
-                    case EventType.MouseDown:
-
-                        if (e.button == 0)
-                        {
-                            StateTransitionInspector.SelectedTransitionIndex = SourceNodeModel.GetTransitionStateIndex(TargetNodeModel);
-                            Selection.activeObject = SourceNodeModel.GetTransitionStateModel(TargetNodeModel);
-                            StartNode.IsFocused = false;
-                            e.Use();
-                        }
-                        break;
-                    case EventType.MouseUp:
-                        if (e.button == 1)
-                        {
-                            if (isReadOnlyMode)
-                                return;
-
-                            e.Use();
-                            ProcessContextMenu(e.mousePosition);
-                        }
-                        break;
-
+                    string label = $"{route.SourceNodeModel.name} → {route.TargetNodeModel.name}";
+                    if (clear)
+                        menu.AddItem(new GUIContent($"Clear Connection/{label}"), false, () => route._removeConnection?.Invoke(route));
+                    else
+                        menu.AddItem(new GUIContent(label), false, route.SelectTransition);
                 }
-        }
+            }
 
-        private void ProcessContextMenu(Vector2 mousePosition)
-        {
-            GenericMenu genericMenu = new GenericMenu();
-            genericMenu.AddItem(new GUIContent("Clear Connection"), false, () => _removeConnection?.Invoke(this));
-            genericMenu.ShowAsContext();
+            menu.ShowAsContext();
         }
     }
 }

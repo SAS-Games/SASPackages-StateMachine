@@ -149,9 +149,13 @@ namespace SAS.StateMachineGraph.Editor
 
         private void OnStateMachineRuntimeEvent(StateMachineDebugEvent debugEvent)
         {
-            if (debugEvent.EventType != StateMachineDebugEventType.NodeEnter ||
-                (!debugEvent.IsEntryNode && !debugEvent.IsExitNode))
+            if (debugEvent.EventType != StateMachineDebugEventType.NodeEnter)
+                return;
+
+            if (!debugEvent.IsEntryNode && !debugEvent.IsExitNode)
             {
+                if (debugEvent.State != null && debugEvent.Actor != null && debugEvent.Actor == Actor)
+                    Repaint();
                 return;
             }
 
@@ -225,58 +229,84 @@ namespace SAS.StateMachineGraph.Editor
 
         private void CreateTransitions()
         {
-            foreach (BaseNode sourceNode in _nodes)
+            var displayNodes = new Dictionary<TransitionNodeModel, BaseNode>();
+            var projectedSources = new List<TransitionNodeModel>();
+            ParentStateMachineNode upNode = null;
+            foreach (var node in _nodes)
             {
-                var sourceNodeModel = GetTransitionNodeModel(sourceNode);
-                if (sourceNodeModel != null)
-                    CreateTransitions(sourceNode, sourceNodeModel);
+                if (node is ParentStateMachineNode parentNode)
+                {
+                    upNode = parentNode;
+                    continue;
+                }
+
+                var model = GetTransitionNodeModel(node);
+                if (model != null)
+                    displayNodes[model] = node;
+
+                if (node is StateMachineNode childNode)
+                    MapChildGraph(childNode.Value, childNode, displayNodes, projectedSources);
+            }
+
+            foreach (var node in _nodes)
+            {
+                var model = GetTransitionNodeModel(node);
+                if (model != null)
+                    CreateTransitions(node, model, displayNodes, upNode);
+            }
+
+            foreach (var model in projectedSources)
+                CreateTransitions(displayNodes[model], model, displayNodes, null);
+        }
+
+        private static void MapChildGraph(StateMachineModel machine, BaseNode displayNode,
+            Dictionary<TransitionNodeModel, BaseNode> displayNodes, List<TransitionNodeModel> projectedSources)
+        {
+            void MapNode(TransitionNodeModel model)
+            {
+                if (model != null && !displayNodes.ContainsKey(model))
+                {
+                    displayNodes.Add(model, displayNode);
+                    projectedSources.Add(model);
+                }
+            }
+
+            MapNode(machine.GetEntryNode());
+            MapNode(machine.GetExitNode());
+            foreach (var state in machine.GetStates())
+                MapNode(state);
+
+            foreach (var child in machine.GetChildStateMachines())
+            {
+                MapNode(child);
+                MapChildGraph(child, displayNode, displayNodes, projectedSources);
             }
         }
 
-        private void CreateTransitions(BaseNode sourceNode, TransitionNodeModel sourceStateModel)
+        private void CreateTransitions(BaseNode sourceNode, TransitionNodeModel sourceStateModel,
+            Dictionary<TransitionNodeModel, BaseNode> displayNodes, ParentStateMachineNode upNode)
         {
-            if (sourceStateModel == null)
-                return;
-
-            var stateTransitions = sourceStateModel?.GetTransitionsProp();
+            var stateTransitions = sourceStateModel.GetTransitionsProp();
             if (stateTransitions == null)
                 return;
 
+            bool isProjected = sourceNode.TargetObject != sourceStateModel;
             for (int i = 0; i < stateTransitions.arraySize; ++i)
             {
-                var element = stateTransitions.GetArrayElementAtIndex(i).objectReferenceValue as StateTransitionModel;
-                if (element == null)
-                    continue;
-
-                var targetStateModel = element.TargetNodeModel;
+                var transition = stateTransitions.GetArrayElementAtIndex(i).objectReferenceValue as StateTransitionModel;
+                var targetStateModel = transition != null ? transition.TargetNodeModel : null;
                 if (targetStateModel == null)
                     continue;
 
-                var targetNode = _nodes.Find(ele => ele.TargetObject == targetStateModel);
-                if (targetNode == null)
-                {
-                    if (IsTargetInParentHierarchy(targetStateModel))
-                    {
-                        targetNode = _nodes.Find(node => node is ParentStateMachineNode);
-                    }
-                    else
-                    {
-                        // Check if the target state belongs to a child state machine.
-                        if (sourceNode is AnyStateNode)
-                            continue;
-                        foreach (BaseNode node in _nodes)
-                        {
-                            if (node is StateMachineNode stateMachineNode && !(node is ParentStateMachineNode))
-                            {
-                                if (targetStateModel is StateModel stateModel && stateMachineNode.Value.Contains(stateModel))
-                                {
-                                    targetNode = node;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
+                if (!displayNodes.TryGetValue(targetStateModel, out var targetNode) &&
+                    upNode != null && IsTargetInParentHierarchy(targetStateModel))
+                    targetNode = upNode;
+
+                // Internal transitions stay inside their collapsed graph.
+                if (targetNode == null || (isProjected && sourceNode == targetNode) ||
+                    (sourceNode is AnyStateNode && targetNode != upNode && targetNode.TargetObject != targetStateModel))
+                    continue;
+
                 _transition.Add(sourceNode, targetNode, sourceStateModel, targetStateModel);
             }
         }
@@ -886,41 +916,44 @@ namespace SAS.StateMachineGraph.Editor
             if (!Application.isPlaying)
                 return;
 
-            if (Actor == null)
+            var actor = Actor;
+            if (actor == null)
                 return;
 
-            var currentState = Actor.CurrentState;
+            var currentState = actor.CurrentState;
             var stateMachineModel = _runtimeStateMachineController.GetStateMachineModel(currentState);
-            StateMachineNode currentStateMachineNode = null;
-            foreach (var node in _nodes)
-            {
-                if (node is StateMachineNode stateMachineNode)
-                {
-                    stateMachineNode.IsFocused = stateMachineNode.Value == stateMachineModel;
-                    if (stateMachineNode.IsFocused)
-                        currentStateMachineNode = stateMachineNode;
-                }
-            }
-
-            if (stateMachineModel != SelectedStateMachineModel)
-            {
-                if (currentStateMachineNode != null)
-                {
-                    if (!stateMachineModel.IsParentOf(SelectedStateMachineModel))
-                        SelectStateMachineNode(currentStateMachineNode);
-                    else
-                        GoToMachineNode(currentStateMachineNode);
-                }
-            }
+            if (stateMachineModel != null && stateMachineModel != SelectedStateMachineModel)
+                FollowActiveStateMachine(stateMachineModel);
 
             foreach (var node in _nodes)
             {
                 if (node is StateNode stateNode)
                     stateNode.IsFocused = currentState != null && stateNode.Value?.State == currentState;
+                else if (node is StateMachineNode stateMachineNode)
+                    stateMachineNode.IsFocused = stateMachineModel != null && stateMachineNode.Value == stateMachineModel;
                 else if (node is EntryStateNode || node is ExitStateNode)
-                    node.IsFocused = IsPseudoNodeHighlighted(Actor, SelectedStateMachineModel?.name, node.TargetObject?.name);
+                    node.IsFocused = IsPseudoNodeHighlighted(actor, SelectedStateMachineModel?.name, node.TargetObject?.name);
             }
+        }
 
+        private void FollowActiveStateMachine(StateMachineModel activeMachine)
+        {
+            if (_selectedChildStateMachines.Count == 0)
+                return;
+
+            var rootMachine = _selectedChildStateMachines[0];
+            var path = new Stack<StateMachineModel>();
+            for (var machine = activeMachine; machine != null; machine = machine.GetParent())
+            {
+                path.Push(machine);
+                if (machine != rootMachine)
+                    continue;
+
+                _selectedChildStateMachines.Clear();
+                _selectedChildStateMachines.AddRange(path);
+                CreateSelectedStateMachineNodes();
+                return;
+            }
         }
 
         private bool IsPseudoNodeHighlighted(Actor actor, string graphName, string nodeName)
