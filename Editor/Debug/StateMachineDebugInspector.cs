@@ -1,702 +1,292 @@
-using System;
+#if STATE_MACHINE_DEBUG
 using System.Collections.Generic;
-using System.Reflection;
+#endif
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
 namespace SAS.StateMachineGraph.Editor
 {
+#if STATE_MACHINE_DEBUG
+    internal sealed class StateMachineDebugInspector
+#else
     internal static class StateMachineDebugInspector
+#endif
     {
-        private static readonly ActionExecuteEvent[] ActionBuckets =
+#if STATE_MACHINE_DEBUG
+        private static readonly (ActionExecuteEvent Phase, string Label)[] ActionPhases =
         {
-            ActionExecuteEvent.OnStateEnter,
-            ActionExecuteEvent.OnFixedUpdate,
-            ActionExecuteEvent.OnUpdate,
-            ActionExecuteEvent.OnLateUpdate,
-            ActionExecuteEvent.OnStateExit
+            (ActionExecuteEvent.OnStateEnter, "Enter"),
+            (ActionExecuteEvent.OnFixedUpdate, "Fixed Update"),
+            (ActionExecuteEvent.OnUpdate, "Update"),
+            (ActionExecuteEvent.OnLateUpdate, "Late Update"),
+            (ActionExecuteEvent.OnStateExit, "Exit")
         };
 
-        private static string _selectedActionNodeKey;
-        private static string _selectedActionTypeName;
-        private static ActionExecuteEvent _selectedActionExecuteEvent;
-        private static string _selectedConditionNodeKey;
-        private static string _selectedConditionTransitionKey;
-        private static int _selectedConditionIndex = -1;
+        private static readonly string[] InspectionTabs = { "Actions", "Conditions" };
+        private readonly StateMachineDebugValueInspector _values = new();
+        private readonly Dictionary<StateMachineDebugTransitionStats, bool> _expandedTransitions = new();
+        private readonly HashSet<(StateMachineDebugTransitionStats Transition, int Index)> _expandedConditions = new();
+        private ITransitionNode _inspectedNode;
+        private (ActionExecuteEvent Phase, int Index)? _selectedAction;
+        private int _selectedTab;
+#endif
 
-        internal static void DrawForNode(TransitionNodeModel nodeModel, RuntimeStateMachineController controller)
-        {
-            DrawForNode(nodeModel, controller, null, null);
-        }
-
-        internal static void DrawForState(
-            StateModel stateModel,
-            RuntimeStateMachineController controller,
-            SerializedObject stateSerializedObject,
-            Func<string, string> resolveEffectiveAction)
-        {
-            DrawForNode(stateModel, controller, stateSerializedObject, resolveEffectiveAction);
-        }
-
-        private static void DrawForNode(
-            TransitionNodeModel nodeModel,
-            RuntimeStateMachineController controller,
-            SerializedObject stateSerializedObject,
-            Func<string, string> resolveEffectiveAction)
+#if STATE_MACHINE_DEBUG
+        internal void DrawForNode(TransitionNodeModel model, RuntimeStateMachineController controller)
+#else
+        internal static void DrawForNode(TransitionNodeModel model, RuntimeStateMachineController controller)
+#endif
         {
             var session = StateMachineDebugSession.Instance;
-            if (!session.IsEnabled || nodeModel == null)
+            if (model == null)
+                return;
+#if !STATE_MACHINE_DEBUG
+            if (!session.IsEnabled)
+                return;
+#endif
+
+            var actor = ResolveActor(session);
+#if STATE_MACHINE_DEBUG
+            var runtimeNode = StateMachineDebugRuntime.FindNode(actor, model);
+            string graphName = runtimeNode?.Graph?.Name ?? FindGraphName(controller, model);
+#else
+            string graphName = FindGraphName(controller, model);
+#endif
+            string nodeKey = StateMachineDebugNodeKey.Create(StateMachineDebugNodeKey.GetActorName(actor), graphName, model.name);
+#if STATE_MACHINE_DEBUG
+            if (!session.IsEnabled && string.IsNullOrEmpty(nodeKey))
                 return;
 
-            var graphName = ResolveGraphName(controller, nodeModel, session.CurrentGraphName);
-            var actorName = ResolveActorName(session);
-            var nodeKey = StateMachineDebugNodeKey.Create(actorName, graphName, nodeModel.name);
+            if (!ReferenceEquals(_inspectedNode, runtimeNode))
+            {
+                _inspectedNode = runtimeNode;
+                _selectedAction = null;
+                _expandedTransitions.Clear();
+                _expandedConditions.Clear();
+                _values.Reset();
+            }
+#endif
 
-            EditorGUILayout.Space(8);
-            using (new EditorGUILayout.VerticalScope(GUI.skin.box))
+            EditorGUILayout.Space(8f);
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
             {
                 EditorGUILayout.LabelField("Play Mode Debug", EditorStyles.boldLabel);
-                DrawNodeDebugInfo(session, nodeModel.name, nodeKey);
-                DrawConditionDebugInfo(session, nodeKey);
+                DrawBreakpointControls(session, model, nodeKey);
+#if STATE_MACHINE_DEBUG
+                if (!session.IsEnabled)
+                    return;
 
-                if (stateSerializedObject != null)
-                    DrawActionDebugInfo(session, nodeKey, stateSerializedObject, resolveEffectiveAction);
-            }
-        }
-
-        private static void DrawNodeDebugInfo(StateMachineDebugSession session, string nodeName, string nodeKey)
-        {
-            session.TryGetNodeStats(nodeKey, out var stats);
-
-            EditorGUILayout.LabelField("Node Name", nodeName);
-            EditorGUILayout.LabelField("Node Key", nodeKey);
-            EditorGUILayout.LabelField("Is Active", (Application.isPlaying && nodeKey == session.CurrentNodeKey).ToString());
-            EditorGUILayout.LabelField("Breakpoints", FormatBreakpoints(session, nodeKey));
-            EditorGUILayout.LabelField("Is Paused Here", (Application.isPlaying && nodeKey == session.PausedNodeKey).ToString());
-            if (Application.isPlaying && nodeKey == session.PausedNodeKey)
-                EditorGUILayout.LabelField("Paused On", StateMachineDebugBreakpoint.GetEventLabel(session.LastBreakpointHitEventType));
-            EditorGUILayout.LabelField("Enter Count", stats != null ? stats.EnterCount.ToString() : "0");
-            EditorGUILayout.LabelField("Last Entered Frame", stats != null && stats.EnterCount > 0 ? stats.LastEnteredFrame.ToString() : string.Empty);
-            EditorGUILayout.LabelField("Last Entered Time", stats != null && stats.EnterCount > 0 ? stats.LastEnteredTime.ToString("F3") : string.Empty);
-
-            if (Application.isPlaying && nodeKey == session.CurrentNodeKey)
-            {
-                EditorGUILayout.Space(3);
-                EditorGUILayout.LabelField("Current Runtime State", session.CurrentState != null ? session.CurrentState.Name : string.Empty);
-                EditorGUILayout.LabelField("Current Runtime Action", session.CurrentAction != null ? session.CurrentAction.GetType().Name : string.Empty);
-                EditorGUILayout.LabelField("Current Execute Event", session.HasCurrentActionExecuteEvent ? session.CurrentActionExecuteEvent.ToString() : string.Empty);
-            }
-        }
-
-        private static void DrawActionDebugInfo(
-            StateMachineDebugSession session,
-            string nodeKey,
-            SerializedObject stateSerializedObject,
-            Func<string, string> resolveEffectiveAction)
-        {
-            var actions = stateSerializedObject.FindProperty("m_StateActions");
-            if (actions == null || actions.arraySize == 0)
-                return;
-
-            EditorGUILayout.Space(6);
-            EditorGUILayout.LabelField("Action Debug", EditorStyles.boldLabel);
-
-            for (int i = 0; i < ActionBuckets.Length; ++i)
-                DrawActionBucket(session, nodeKey, actions, ActionBuckets[i], resolveEffectiveAction);
-
-            DrawSelectedActionInspector(session);
-        }
-
-        private static void DrawConditionDebugInfo(StateMachineDebugSession session, string nodeKey)
-        {
-            var transitionStats = session.GetTransitionStats(nodeKey);
-            if (transitionStats.Count == 0)
-                return;
-
-            EditorGUILayout.Space(6);
-            EditorGUILayout.LabelField("Condition Debug", EditorStyles.boldLabel);
-
-            for (int i = 0; i < transitionStats.Count; ++i)
-                DrawTransitionConditionStats(transitionStats[i]);
-
-            DrawSelectedConditionInspector(session);
-        }
-
-        private static void DrawTransitionConditionStats(StateMachineDebugTransitionStats stats)
-        {
-            using (new EditorGUILayout.VerticalScope(GUI.skin.box))
-            {
-                EditorGUILayout.LabelField(
-                    $"To {stats.TargetNodeName}",
-                    FormatTransitionStats(stats),
-                    EditorStyles.miniLabel);
-
-                var conditions = stats.ConditionResults;
-                if (conditions == null || conditions.Length == 0)
+                if (runtimeNode == null)
                 {
-                    EditorGUILayout.LabelField("Conditions", "None");
+                    string guidance = !Application.isPlaying ? "Enter Play Mode to inspect runtime values." :
+                        actor == null ? "Select an Actor in the Hierarchy." :
+                        "This node has no runtime instance for the selected Actor.";
+                    EditorGUILayout.HelpBox(guidance, MessageType.Info);
                     return;
                 }
 
-                for (int i = 0; i < conditions.Length; ++i)
-                    DrawConditionRow(stats, conditions[i]);
+                DrawNodeStatus(session, actor, runtimeNode);
+                if (runtimeNode is State state)
+                {
+                    _selectedTab = GUILayout.Toolbar(_selectedTab, InspectionTabs, EditorStyles.miniButton);
+                    if (_selectedTab == 0)
+                        DrawActions(session, state);
+                    else
+                        DrawConditions(session, runtimeNode);
+                }
+                else
+                {
+                    EditorGUILayout.LabelField("Conditions", EditorStyles.miniBoldLabel);
+                    DrawConditions(session, runtimeNode);
+                }
+#endif
             }
         }
 
-        private static string FormatTransitionStats(StateMachineDebugTransitionStats stats)
+        private static void DrawBreakpointControls(StateMachineDebugSession session, TransitionNodeModel model, string nodeKey)
         {
-            var result = stats.HasResult ? (stats.LastResult ? "True" : "False") : "-";
-            return $"Result: {result}   Count: {stats.EvaluationCount}   Frame: {stats.LastEvaluatedFrame}   Time: {stats.LastEvaluatedTime:F3}";
-        }
+            if (string.IsNullOrEmpty(nodeKey))
+                return;
 
-        private static void DrawConditionRow(StateMachineDebugTransitionStats stats, StateMachineDebugConditionResult condition)
-        {
             using (new EditorGUILayout.HorizontalScope())
             {
-                using (new EditorGUI.DisabledScope(condition.CustomCondition == null))
+                EditorGUILayout.PrefixLabel("Break On");
+                DrawBreakpointToggle(session, nodeKey, StateMachineDebugEventType.NodeEnter, "Enter");
+                using (new EditorGUI.DisabledScope(!StateMachineDebugSession.HasDetailedCapture || model is EntryStateModel or ExitStateModel))
+                    DrawBreakpointToggle(session, nodeKey, StateMachineDebugEventType.NodeExit, "Exit");
+            }
+        }
+
+        private static void DrawBreakpointToggle(StateMachineDebugSession session, string nodeKey,
+            StateMachineDebugEventType eventType, string label)
+        {
+            bool previous = session.IsBreakpointEnabled(nodeKey, eventType);
+            bool enabled = GUILayout.Toggle(previous, label, EditorStyles.miniButton);
+            if (enabled == previous)
+                return;
+
+            if (session.HasBreakpoint(nodeKey, eventType))
+                session.SetBreakpointEnabled(new StateMachineDebugBreakpoint(nodeKey, eventType), enabled);
+            else if (enabled)
+                session.AddBreakpoint(nodeKey, eventType);
+        }
+
+#if STATE_MACHINE_DEBUG
+        private static void DrawNodeStatus(StateMachineDebugSession session, Actor actor, ITransitionNode node)
+        {
+            using (new EditorGUI.DisabledScope(true))
+                EditorGUILayout.ObjectField("Actor", actor, typeof(Actor), true);
+            if (ReferenceEquals(node, session.PausedNode) && actor == session.PausedActor)
+            {
+                string reason = session.PausedAfterStateStep ? "Next State" :
+                    StateMachineDebugBreakpoint.GetEventLabel(session.PausedEventType);
+                EditorGUILayout.LabelField("Paused On", reason);
+            }
+            else if (node.ActiveState != null && ReferenceEquals(actor.CurrentState, node.ActiveState))
+            {
+                EditorGUILayout.LabelField("Status", "Active");
+            }
+
+            if (session.TryGetNodeStats(node, out var stats) && stats.EnterCount > 0)
+                EditorGUILayout.LabelField("Entered", $"{stats.EnterCount} times \u00b7 Last frame {stats.LastEnteredFrame}");
+
+            EditorGUILayout.Space(4f);
+        }
+
+        private void DrawActions(StateMachineDebugSession session, State state)
+        {
+            bool hasActions = false;
+            foreach (var (phase, label) in ActionPhases)
+            {
+                var actions = StateMachineDebugRuntime.GetActions(state, phase);
+                if (actions.Count == 0)
+                    continue;
+
+                hasActions = true;
+                EditorGUILayout.Space(4f);
+                EditorGUILayout.LabelField(label, EditorStyles.miniBoldLabel);
+                for (int index = 0; index < actions.Count; index++)
+                    DrawAction(session, state, phase, index, actions[index]);
+            }
+
+            if (!hasActions)
+                EditorGUILayout.LabelField("This state has no runtime actions.", EditorStyles.wordWrappedMiniLabel);
+        }
+
+        private void DrawAction(StateMachineDebugSession session, State state, ActionExecuteEvent phase, int index, IStateAction action)
+        {
+            var slot = (phase, index);
+            bool expanded = _selectedAction == slot;
+            session.TryGetActionStats(state, index, phase, out var stats);
+            var type = action?.GetType();
+            string name = type == null ? "Missing Action" : ObjectNames.NicifyVariableName(type.Name);
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                bool next = EditorGUILayout.Foldout(expanded, new GUIContent($"{index + 1}. {name}", type?.FullName), true);
+                if (next != expanded)
                 {
-                    if (GUILayout.Button("Select", GUILayout.Width(55)))
-                    {
-                        _selectedConditionNodeKey = stats.SourceNodeKey;
-                        _selectedConditionTransitionKey = stats.TransitionKey;
-                        _selectedConditionIndex = condition.Index;
-                    }
+                    _selectedAction = next ? slot : null;
+                    _values.Reset();
+                    expanded = next;
                 }
 
-                var status = FormatConditionStatus(condition);
-                EditorGUILayout.LabelField(
-                    $"{condition.Index + 1}. {condition.Name}",
-                    $"{condition.ParameterType} {condition.Mode}   {status}",
-                    EditorStyles.miniLabel);
+                string status = stats?.IsExecuting == true ? "Executing" : stats == null || stats.ExecutionCount == 0
+                    ? "Hasn't run" : $"{stats.ExecutionCount} executions \u00b7 Last frame {stats.LastExecutedFrame}";
+                EditorGUILayout.LabelField(status, EditorStyles.wordWrappedMiniLabel);
+                if (expanded)
+                {
+                    EditorGUILayout.Space(3f);
+                    _values.Draw(action, "action");
+                }
             }
+        }
 
-            using (new EditorGUILayout.HorizontalScope())
+        private void DrawConditions(StateMachineDebugSession session, ITransitionNode node)
+        {
+            var transitions = session.GetTransitionStats(node);
+            if (transitions.Count == 0)
             {
-                GUILayout.Space(59);
-                EditorGUILayout.LabelField(
-                    $"Actual: {FormatMissing(condition.ActualValue)}   Expected: {FormatMissing(condition.ExpectedValue)}",
-                    EditorStyles.miniLabel);
+                EditorGUILayout.LabelField("No transition checks have been captured for this node.", EditorStyles.wordWrappedMiniLabel);
+                return;
             }
 
+            for (int index = 0; index < transitions.Count; index++)
+                DrawTransition(transitions[index], index);
+        }
+
+        private void DrawTransition(StateMachineDebugTransitionStats transition, int index)
+        {
+            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            {
+                string result = transition.IsWaitingForExitTime ? "Waiting for exit time" :
+                    !transition.HasResult ? "Pending" : transition.LastResult ? "Passed" : "Blocked";
+                bool expanded = _expandedTransitions.TryGetValue(transition, out bool saved) ? saved : index == 0;
+                expanded = EditorGUILayout.Foldout(expanded, $"To {transition.TargetNodeName}  \u00b7  {result}", true);
+                _expandedTransitions[transition] = expanded;
+                EditorGUILayout.LabelField($"{transition.EvaluationCount} checks \u00b7 Last frame {transition.LastEvaluatedFrame}",
+                    EditorStyles.wordWrappedMiniLabel);
+                if (!expanded)
+                    return;
+
+                if (transition.ConditionResults.Length == 0)
+                    EditorGUILayout.LabelField("No conditions on this transition.", EditorStyles.wordWrappedMiniLabel);
+
+                foreach (var condition in transition.ConditionResults)
+                    DrawCondition(transition, index, condition);
+            }
+        }
+
+        private void DrawCondition(StateMachineDebugTransitionStats transition, int transitionIndex, StateMachineDebugConditionResult condition)
+        {
+            EditorGUILayout.Space(4f);
+            string outcome = !condition.WasEvaluated ? "Skipped" : condition.Result ? "Passed" : "Failed";
+            EditorGUILayout.LabelField($"{condition.Index + 1}. {condition.Name}  \u00b7  {outcome}", EditorStyles.miniBoldLabel);
+            EditorGUILayout.LabelField($"{condition.ParameterType}  {condition.Mode}", EditorStyles.miniLabel);
+            StateMachineDebugValueInspector.DrawText("Actual", condition.WasEvaluated ? condition.ActualValue : "\u2014");
+            StateMachineDebugValueInspector.DrawText("Expected", condition.ExpectedValue);
             if (!string.IsNullOrEmpty(condition.Error))
-            {
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    GUILayout.Space(59);
-                    EditorGUILayout.LabelField($"Error: {condition.Error}", EditorStyles.miniLabel);
-                }
-            }
-        }
-
-        private static string FormatConditionStatus(StateMachineDebugConditionResult condition)
-        {
-            if (!condition.WasEvaluated)
-                return "Not Evaluated";
-
-            return condition.Result ? "True" : "False";
-        }
-
-        private static string FormatMissing(string value)
-        {
-            return string.IsNullOrEmpty(value) ? "-" : value;
-        }
-
-        private static string FormatBreakpoints(StateMachineDebugSession session, string nodeKey)
-        {
-            var hasEnter = session.HasBreakpoint(nodeKey, StateMachineDebugEventType.NodeEnter);
-            var hasExit = session.HasBreakpoint(nodeKey, StateMachineDebugEventType.NodeExit);
-            if (hasEnter && hasExit)
-                return "State Enter, State Exit";
-
-            if (hasEnter)
-                return "State Enter";
-
-            if (hasExit)
-                return "State Exit";
-
-            return "None";
-        }
-
-        private static void DrawActionBucket(
-            StateMachineDebugSession session,
-            string nodeKey,
-            SerializedProperty actions,
-            ActionExecuteEvent executeEvent,
-            Func<string, string> resolveEffectiveAction)
-        {
-            var entries = CollectActionsForBucket(actions, executeEvent, resolveEffectiveAction);
-            if (entries.Count == 0)
+                EditorGUILayout.HelpBox(condition.Error, MessageType.Warning);
+            if (condition.CustomCondition == null)
                 return;
 
-            EditorGUILayout.Space(3);
-            EditorGUILayout.LabelField(executeEvent.ToString(), EditorStyles.miniBoldLabel);
+            var row = (transition, condition.Index);
+            bool expanded = EditorGUILayout.Foldout(_expandedConditions.Contains(row), "Custom Condition Fields", true);
+            if (expanded)
+            {
+                _expandedConditions.Add(row);
+                using (new EditorGUI.IndentLevelScope())
+                    _values.Draw(condition.CustomCondition, $"condition/{transitionIndex}/{condition.Index}");
+            }
+            else
+                _expandedConditions.Remove(row);
+        }
+#endif
 
-            for (int i = 0; i < entries.Count; ++i)
-                DrawActionRow(session, nodeKey, entries[i], executeEvent);
+        private static Actor ResolveActor(StateMachineDebugSession session)
+        {
+            var selectedActor = Selection.activeGameObject != null ? Selection.activeGameObject.GetComponent<Actor>() : null;
+            return selectedActor != null ? selectedActor : session.InspectedActor != null
+                ? session.InspectedActor : session.CurrentActor;
         }
 
-        private static List<ActionDebugEntry> CollectActionsForBucket(
-            SerializedProperty actions,
-            ActionExecuteEvent executeEvent,
-            Func<string, string> resolveEffectiveAction)
+        private static string FindGraphName(RuntimeStateMachineController controller, TransitionNodeModel model)
         {
-            var entries = new List<ActionDebugEntry>();
-            var executeMask = (int)executeEvent;
-            for (int i = 0; i < actions.arraySize; ++i)
+            if (controller == null)
+                return string.Empty;
+
+            foreach (var graph in controller.GetAllStateMachines())
             {
-                var actionProperty = actions.GetArrayElementAtIndex(i);
-                var whenToExecute = actionProperty.FindPropertyRelative("whenToExecute");
-                if (whenToExecute == null || (whenToExecute.intValue & executeMask) == 0)
+                if (graph == null)
                     continue;
 
-                var fullNameProperty = actionProperty.FindPropertyRelative("fullName");
-                var configuredFullName = fullNameProperty != null ? fullNameProperty.stringValue : string.Empty;
-                var effectiveFullName = resolveEffectiveAction != null ? resolveEffectiveAction(configuredFullName) : configuredFullName;
-                entries.Add(new ActionDebugEntry(GetActionTypeName(effectiveFullName)));
+                if ((model is StateModel state && graph.GetStates().Contains(state)) ||
+                    graph.GetEntryNode() == model || graph.GetExitNode() == model ||
+                    (model is StateMachineModel child && graph.GetChildStateMachines().Contains(child)))
+                    return graph.name;
             }
 
-            return entries;
-        }
-
-        private static void DrawActionRow(
-            StateMachineDebugSession session,
-            string nodeKey,
-            ActionDebugEntry entry,
-            ActionExecuteEvent executeEvent)
-        {
-            session.TryGetActionStats(nodeKey, entry.TypeName, executeEvent, out var stats);
-
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                if (GUILayout.Button("Select", GUILayout.Width(55)))
-                {
-                    _selectedActionNodeKey = nodeKey;
-                    _selectedActionTypeName = entry.TypeName;
-                    _selectedActionExecuteEvent = executeEvent;
-                }
-
-                EditorGUILayout.LabelField(entry.TypeName, EditorStyles.boldLabel);
-            }
-
-            using (new EditorGUILayout.HorizontalScope())
-            {
-                GUILayout.Space(59);
-                EditorGUILayout.LabelField(FormatActionStats(stats), EditorStyles.miniLabel);
-            }
-        }
-
-        private static string FormatActionStats(StateMachineDebugActionStats stats)
-        {
-            if (stats == null)
-                return "Exec: No   Last: -   Count: 0   Frame: -   Time: -";
-
-            var frame = stats.ExecutionCount > 0 ? stats.LastExecutedFrame.ToString() : "-";
-            var time = stats.ExecutionCount > 0 ? stats.LastExecutedTime.ToString("F3") : "-";
-            return $"Exec: {(stats.IsExecuting ? "Yes" : "No")}   Last: {stats.LastExecuteEvent}   Count: {stats.ExecutionCount}   Frame: {frame}   Time: {time}";
-        }
-
-        private static void DrawSelectedActionInspector(StateMachineDebugSession session)
-        {
-            if (string.IsNullOrEmpty(_selectedActionNodeKey) || string.IsNullOrEmpty(_selectedActionTypeName))
-                return;
-
-            EditorGUILayout.Space(6);
-            using (new EditorGUILayout.VerticalScope(GUI.skin.box))
-            {
-                EditorGUILayout.LabelField("Selected Action Instance", EditorStyles.boldLabel);
-
-                var action = GetSelectedActionInstance(session, out var source);
-                if (action == null)
-                {
-                    EditorGUILayout.HelpBox("No runtime action instance has been captured for this action yet.", MessageType.Info);
-                    return;
-                }
-
-                EditorGUILayout.LabelField("Source", source);
-                DrawInspectableObject(action);
-            }
-        }
-
-        private static void DrawSelectedConditionInspector(StateMachineDebugSession session)
-        {
-            if (string.IsNullOrEmpty(_selectedConditionTransitionKey) || _selectedConditionIndex < 0)
-                return;
-
-            if (!TryGetSelectedCondition(session, out var condition))
-                return;
-
-            EditorGUILayout.Space(6);
-            using (new EditorGUILayout.VerticalScope(GUI.skin.box))
-            {
-                EditorGUILayout.LabelField("Selected Condition Instance", EditorStyles.boldLabel);
-
-                if (condition.CustomCondition == null)
-                {
-                    EditorGUILayout.HelpBox("This condition does not have a custom runtime instance to inspect.", MessageType.Info);
-                    return;
-                }
-
-                DrawInspectableObject(condition.CustomCondition);
-            }
-        }
-
-        private static bool TryGetSelectedCondition(
-            StateMachineDebugSession session,
-            out StateMachineDebugConditionResult selectedCondition)
-        {
-            selectedCondition = default;
-
-            foreach (var transitionStats in session.GetTransitionStats(_selectedConditionNodeKey))
-            {
-                if (transitionStats.TransitionKey != _selectedConditionTransitionKey)
-                    continue;
-
-                var conditions = transitionStats.ConditionResults;
-                if (conditions == null)
-                    return false;
-
-                for (int i = 0; i < conditions.Length; ++i)
-                {
-                    if (conditions[i].Index == _selectedConditionIndex)
-                    {
-                        selectedCondition = conditions[i];
-                        return true;
-                    }
-                }
-            }
-
-            return false;
-        }
-
-        private static IStateAction GetSelectedActionInstance(StateMachineDebugSession session, out string source)
-        {
-            source = string.Empty;
-            if (session.TryGetActionStats(_selectedActionNodeKey, _selectedActionTypeName, _selectedActionExecuteEvent, out var stats) &&
-                stats.LastActionInstance != null)
-            {
-                source = "Captured Runtime Event";
-                return stats.LastActionInstance;
-            }
-
-            if (TryGetCurrentRuntimeAction(session, _selectedActionNodeKey, _selectedActionTypeName, _selectedActionExecuteEvent, out var action))
-            {
-                source = "Current Runtime State";
-                return action;
-            }
-
-            return null;
-        }
-
-        private static bool TryGetCurrentRuntimeAction(
-            StateMachineDebugSession session,
-            string nodeKey,
-            string actionTypeName,
-            ActionExecuteEvent executeEvent,
-            out IStateAction action)
-        {
-            action = null;
-            if (session == null || session.CurrentState == null)
-                return false;
-
-            if (nodeKey != session.CurrentNodeKey && nodeKey != session.PausedNodeKey)
-                return false;
-
-            if (session.CurrentAction != null &&
-                session.HasCurrentActionExecuteEvent &&
-                session.CurrentActionExecuteEvent == executeEvent &&
-                IsActionTypeMatch(session.CurrentAction, actionTypeName))
-            {
-                action = session.CurrentAction;
-                return true;
-            }
-
-            var actions = GetRuntimeActions(session.CurrentState, executeEvent);
-            if (actions == null)
-                return false;
-
-            for (int i = 0; i < actions.Length; ++i)
-            {
-                var candidate = actions[i];
-                if (IsActionTypeMatch(candidate, actionTypeName))
-                {
-                    action = candidate;
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static bool IsActionTypeMatch(IStateAction action, string actionTypeName)
-        {
-            if (action == null || string.IsNullOrEmpty(actionTypeName))
-                return false;
-
-            var type = action.GetType();
-            return type.Name == actionTypeName ||
-                   type.FullName == actionTypeName ||
-                   SerializedType.Sanitize(type.ToString()) == actionTypeName ||
-                   SerializedType.Sanitize(type.AssemblyQualifiedName) == actionTypeName;
-        }
-
-        private static IStateAction[] GetRuntimeActions(State state, ActionExecuteEvent executeEvent)
-        {
-            var fieldName = GetRuntimeActionFieldName(executeEvent);
-            if (string.IsNullOrEmpty(fieldName))
-                return null;
-
-            var field = typeof(State).GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
-            return field != null ? field.GetValue(state) as IStateAction[] : null;
-        }
-
-        private static string GetRuntimeActionFieldName(ActionExecuteEvent executeEvent)
-        {
-            switch (executeEvent)
-            {
-                case ActionExecuteEvent.OnStateEnter:
-                    return "_onEnter";
-                case ActionExecuteEvent.OnFixedUpdate:
-                    return "_onFixedUpdate";
-                case ActionExecuteEvent.OnUpdate:
-                    return "_onUpdate";
-                case ActionExecuteEvent.OnLateUpdate:
-                    return "_onLateUpdate";
-                case ActionExecuteEvent.OnStateExit:
-                    return "_onExit";
-                default:
-                    return string.Empty;
-            }
-        }
-
-        private static void DrawInspectableObject(object instance)
-        {
-            if (instance == null)
-                return;
-
-            if (instance is UnityEngine.Object unityObject)
-            {
-                DrawUnityObject(unityObject);
-                return;
-            }
-
-            DrawPlainObject(instance);
-        }
-
-        private static void DrawUnityObject(UnityEngine.Object unityObject)
-        {
-            EditorGUILayout.ObjectField("Object", unityObject, unityObject.GetType(), true);
-
-            try
-            {
-                var serializedObject = new SerializedObject(unityObject);
-                serializedObject.Update();
-                var property = serializedObject.GetIterator();
-                var enterChildren = true;
-                EditorGUI.BeginChangeCheck();
-                while (property.NextVisible(enterChildren))
-                {
-                    enterChildren = false;
-                    EditorGUILayout.PropertyField(property, true);
-                }
-
-                if (EditorGUI.EndChangeCheck())
-                {
-                    serializedObject.ApplyModifiedProperties();
-                    EditorUtility.SetDirty(unityObject);
-                }
-            }
-            catch (Exception exception)
-            {
-                EditorGUILayout.HelpBox($"Unable to inspect Unity object: {exception.Message}", MessageType.Warning);
-            }
-        }
-
-        private static void DrawPlainObject(object instance)
-        {
-            var type = instance.GetType();
-            EditorGUILayout.LabelField("Type", type.FullName);
-            DrawFields(instance, type);
-        }
-
-        private static void DrawFields(object instance, Type type)
-        {
-            for (var currentType = type; currentType != null; currentType = currentType.BaseType)
-            {
-                FieldInfo[] fields;
-                try
-                {
-                    fields = currentType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-                }
-                catch (Exception exception)
-                {
-                    EditorGUILayout.HelpBox($"Unable to inspect {currentType.Name}: {exception.Message}", MessageType.Warning);
-                    continue;
-                }
-
-                for (int i = 0; i < fields.Length; ++i)
-                {
-                    var field = fields[i];
-                    if (field.IsStatic)
-                        continue;
-
-                    DrawField(instance, field);
-                }
-            }
-        }
-
-        private static void DrawField(object instance, FieldInfo field)
-        {
-            try
-            {
-                var value = field.GetValue(instance);
-                if (field.IsInitOnly || field.IsLiteral)
-                {
-                    using (new EditorGUI.DisabledScope(true))
-                        EditorGUILayout.LabelField(field.Name, $"{field.FieldType.Name}: {FormatValue(value)}");
-                    return;
-                }
-
-                EditorGUI.BeginChangeCheck();
-                var newValue = DrawEditableValue(field.Name, field.FieldType, value, out var handled);
-                if (EditorGUI.EndChangeCheck() && handled)
-                    field.SetValue(instance, newValue);
-            }
-            catch (Exception exception)
-            {
-                EditorGUILayout.LabelField(field.Name, $"{field.FieldType.Name}: <{exception.GetType().Name}>");
-            }
-        }
-
-        private static object DrawEditableValue(string label, Type type, object value, out bool handled)
-        {
-            handled = true;
-
-            if (type == typeof(bool))
-                return EditorGUILayout.Toggle(label, value is bool boolValue && boolValue);
-
-            if (type == typeof(int))
-                return EditorGUILayout.IntField(label, value is int intValue ? intValue : 0);
-
-            if (type == typeof(float))
-                return EditorGUILayout.FloatField(label, value is float floatValue ? floatValue : 0f);
-
-            if (type == typeof(double))
-                return EditorGUILayout.DoubleField(label, value is double doubleValue ? doubleValue : 0d);
-
-            if (type == typeof(string))
-                return EditorGUILayout.TextField(label, value as string ?? string.Empty);
-
-            if (type.IsEnum)
-                return EditorGUILayout.EnumPopup(label, value as Enum ?? (Enum)Enum.GetValues(type).GetValue(0));
-
-            if (type == typeof(Vector2))
-                return EditorGUILayout.Vector2Field(label, value is Vector2 vector2 ? vector2 : default);
-
-            if (type == typeof(Vector3))
-                return EditorGUILayout.Vector3Field(label, value is Vector3 vector3 ? vector3 : default);
-
-            if (type == typeof(Color))
-                return EditorGUILayout.ColorField(label, value is Color color ? color : default);
-
-            if (typeof(UnityEngine.Object).IsAssignableFrom(type))
-                return EditorGUILayout.ObjectField(label, value as UnityEngine.Object, type, true);
-
-            handled = false;
-            EditorGUILayout.LabelField(label, $"{type.Name}: {FormatValue(value)}");
-            return value;
-        }
-
-        private static string FormatValue(object value)
-        {
-            if (value == null)
-                return "null";
-
-            if (value is UnityEngine.Object unityObject)
-                return unityObject != null ? $"{unityObject.name} ({unityObject.GetType().Name})" : "null";
-
-            try
-            {
-                return value.ToString();
-            }
-            catch
-            {
-                return "<unavailable>";
-            }
-        }
-
-        private static string ResolveActorName(StateMachineDebugSession session)
-        {
-            if (!string.IsNullOrEmpty(session.CurrentActorName))
-                return session.CurrentActorName;
-
-            var selectedActor = Selection.activeGameObject != null
-                ? Selection.activeGameObject.GetComponent<Actor>()
-                : null;
-
-            return StateMachineDebugNodeKey.GetActorName(selectedActor);
-        }
-
-        private static string ResolveGraphName(
-            RuntimeStateMachineController controller,
-            TransitionNodeModel nodeModel,
-            string fallbackGraphName)
-        {
-            if (controller != null)
-            {
-                var graphName = FindGraphName(controller, nodeModel);
-                if (!string.IsNullOrEmpty(graphName))
-                    return graphName;
-            }
-
-            return fallbackGraphName;
-        }
-
-        private static string FindGraphName(RuntimeStateMachineController controller, TransitionNodeModel nodeModel)
-        {
-            var allStateMachines = controller.GetAllStateMachines();
-            for (int i = 0; i < allStateMachines.Count; ++i)
-            {
-                var stateMachine = allStateMachines[i];
-                if (nodeModel is StateModel stateModel && stateMachine.GetStates().Contains(stateModel))
-                    return stateMachine.name;
-
-                if (stateMachine.GetEntryNode() == nodeModel || stateMachine.GetExitNode() == nodeModel)
-                    return stateMachine.name;
-
-                if (nodeModel is StateMachineModel childStateMachine &&
-                    stateMachine.GetChildStateMachines().Contains(childStateMachine))
-                    return stateMachine.name;
-            }
-
-            if (nodeModel is StateMachineModel stateMachineModel)
-            {
-                var parent = stateMachineModel.GetParent();
-                return parent != null ? parent.name : stateMachineModel.name;
-            }
-
-            return string.Empty;
-        }
-
-        private static string GetActionTypeName(string fullName)
-        {
-            if (string.IsNullOrEmpty(fullName))
-                return "<None>";
-
-            var type = Type.GetType(fullName);
-            if (type != null)
-                return type.Name;
-
-            return SerializedType.Sanitize(fullName);
-        }
-
-        private readonly struct ActionDebugEntry
-        {
-            internal ActionDebugEntry(string typeName)
-            {
-                TypeName = typeName;
-            }
-
-            internal string TypeName { get; }
+            return model is StateMachineModel machine ? machine.GetParent()?.name ?? machine.name : string.Empty;
         }
     }
 }

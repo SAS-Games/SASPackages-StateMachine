@@ -62,9 +62,9 @@ namespace SAS.StateMachineGraph
                 stateEnterForCustomTrigger.Invoke();
             for (int i = 0; i < _onEnter.Length; ++i)
             {
-                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onEnter[i], ActionExecuteEvent.OnStateEnter);
+                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onEnter[i], ActionExecuteEvent.OnStateEnter, i);
                 _onEnter[i].Execute(ActionExecuteEvent.OnStateEnter);
-                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onEnter[i], ActionExecuteEvent.OnStateEnter);
+                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onEnter[i], ActionExecuteEvent.OnStateEnter, i);
             }
         }
 
@@ -77,9 +77,9 @@ namespace SAS.StateMachineGraph
                 return true;
             for (int i = 0; i < _onExit.Length; ++i)
             {
-                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onExit[i], ActionExecuteEvent.OnStateExit);
+                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onExit[i], ActionExecuteEvent.OnStateExit, i);
                 _onExit[i].Execute(ActionExecuteEvent.OnStateExit);
-                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onExit[i], ActionExecuteEvent.OnStateExit);
+                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onExit[i], ActionExecuteEvent.OnStateExit, i);
             }
 
             foreach (var stateExitForCustomTrigger in _stateExitEventForCustomTriggers)
@@ -95,9 +95,9 @@ namespace SAS.StateMachineGraph
                 return;
             for (int i = 0; i < _onFixedUpdate.Length; ++i)
             {
-                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onFixedUpdate[i], ActionExecuteEvent.OnFixedUpdate);
+                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onFixedUpdate[i], ActionExecuteEvent.OnFixedUpdate, i);
                 _onFixedUpdate[i].Execute(ActionExecuteEvent.OnFixedUpdate);
-                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onFixedUpdate[i], ActionExecuteEvent.OnFixedUpdate);
+                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onFixedUpdate[i], ActionExecuteEvent.OnFixedUpdate, i);
             }
         }
 
@@ -107,9 +107,9 @@ namespace SAS.StateMachineGraph
                 return;
             for (int i = 0; i < _onUpdate.Length; ++i)
             {
-                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onUpdate[i], ActionExecuteEvent.OnUpdate);
+                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onUpdate[i], ActionExecuteEvent.OnUpdate, i);
                 _onUpdate[i].Execute(ActionExecuteEvent.OnUpdate);
-                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onUpdate[i], ActionExecuteEvent.OnUpdate);
+                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onUpdate[i], ActionExecuteEvent.OnUpdate, i);
             }
         }
 
@@ -119,9 +119,9 @@ namespace SAS.StateMachineGraph
                 return;
             for (int i = 0; i < _onLateUpdate.Length; ++i)
             {
-                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onLateUpdate[i], ActionExecuteEvent.OnLateUpdate);
+                StateMachineDebugRuntime.NotifyBeforeAction(_stateMachine.Actor, _graph, this, _onLateUpdate[i], ActionExecuteEvent.OnLateUpdate, i);
                 _onLateUpdate[i].Execute(ActionExecuteEvent.OnLateUpdate);
-                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onLateUpdate[i], ActionExecuteEvent.OnLateUpdate);
+                StateMachineDebugRuntime.NotifyAfterAction(_stateMachine.Actor, _graph, this, _onLateUpdate[i], ActionExecuteEvent.OnLateUpdate, i);
             }
         }
 

@@ -25,6 +25,9 @@ namespace SAS.StateMachineGraph
         internal ICustomCondition Custom;
         private int _hashValue;
 
+#if STATE_MACHINE_DEBUG
+        internal bool IsValid(StateMachine stateMachine) => Evaluate(stateMachine, captureValue: false, out _);
+#else
         internal bool IsValid(StateMachine stateMachine)
         {
             switch (m_Type)
@@ -54,75 +57,69 @@ namespace SAS.StateMachineGraph
                     return false;
             }
         }
+#endif
 
 #if STATE_MACHINE_DEBUG
-        internal StateMachineDebugConditionResult CreateDebugConditionResult(int index)
+        private bool Evaluate(StateMachine stateMachine, bool captureValue, out string actualValue)
         {
-            return new StateMachineDebugConditionResult(index, GetDebugName(), m_Type.ToString(), m_Mode.ToString(), string.Empty, GetDebugExpectedValue(), false, false, string.Empty, Custom);
-        }
-
-        internal StateMachineDebugConditionResult EvaluateDebug(StateMachine stateMachine, int index)
-        {
-            var actualValue = string.Empty;
-            var result = false;
-
+            actualValue = null;
             switch (m_Type)
             {
                 case StateMachineParameter.ParameterType.Bool:
+                case StateMachineParameter.ParameterType.Trigger:
                 {
-                    var value = stateMachine.GetBool(_hashValue);
-                    actualValue = value.ToString();
-                    result = value == (m_Mode == Mode.If);
-                    break;
+                    bool value = stateMachine.GetBool(_hashValue);
+                    if (captureValue)
+                        actualValue = value.ToString();
+
+                    return m_Type == StateMachineParameter.ParameterType.Trigger ? value : value == (m_Mode == Mode.If);
                 }
                 case StateMachineParameter.ParameterType.Int:
                 {
-                    var value = stateMachine.GetInteger(_hashValue);
-                    actualValue = value.ToString();
-                    if (m_Mode == Mode.Greater)
-                        result = value > (int)m_FloatValue;
-                    else if (m_Mode == Mode.Less)
-                        result = value < (int)m_FloatValue;
-                    else if (m_Mode == Mode.Equals)
-                        result = value == (int)m_FloatValue;
-                    else
-                        result = value != (int)m_FloatValue;
-                    break;
+                    int value = stateMachine.GetInteger(_hashValue);
+                    int expected = (int)m_FloatValue;
+                    if (captureValue)
+                        actualValue = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                    return m_Mode switch
+                    {
+                        Mode.Greater => value > expected,
+                        Mode.Less => value < expected,
+                        Mode.Equals => value == expected,
+                        _ => value != expected
+                    };
                 }
                 case StateMachineParameter.ParameterType.Float:
                 {
-                    var value = stateMachine.GetFloat(_hashValue);
-                    actualValue = value.ToString("F3");
-                    result = m_Mode == Mode.Greater ? value > m_FloatValue : value < m_FloatValue;
-                    break;
-                }
-                case StateMachineParameter.ParameterType.Trigger:
-                {
-                    var value = stateMachine.GetBool(_hashValue);
-                    actualValue = value.ToString();
-                    result = value;
-                    break;
+                    float value = stateMachine.GetFloat(_hashValue);
+                    if (captureValue)
+                        actualValue = value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
+                    return m_Mode == Mode.Greater ? value > m_FloatValue : value < m_FloatValue;
                 }
                 case StateMachineParameter.ParameterType.Custom:
                 {
-                    var value = Custom.Evaluate();
-                    actualValue = value.ToString();
-                    result = value == (m_Mode == Mode.If);
-                    break;
-                }
-            }
+                    bool value = Custom.Evaluate();
+                    if (captureValue)
+                        actualValue = value.ToString();
 
-            return new StateMachineDebugConditionResult(
-                index,
-                GetDebugName(),
-                m_Type.ToString(),
-                m_Mode.ToString(),
-                actualValue,
-                GetDebugExpectedValue(),
-                true,
-                result,
-                string.Empty,
-                Custom);
+                    return value == (m_Mode == Mode.If);
+                }
+                default:
+                    return false;
+            }
+        }
+
+        internal StateMachineDebugConditionResult CreateDebugConditionResult(int index)
+        {
+            return new StateMachineDebugConditionResult(index, GetDebugName(), m_Type.ToString(), m_Mode.ToString(),
+                string.Empty, GetDebugExpectedValue(), false, false, string.Empty, Custom);
+        }
+
+        internal StateMachineDebugConditionResult EvaluateDebug(StateMachine stateMachine, StateMachineDebugConditionResult template)
+        {
+            bool result = Evaluate(stateMachine, captureValue: true, out string actualValue);
+            return template.WithResult(actualValue, result);
         }
 
         private string GetDebugName()
@@ -146,9 +143,9 @@ namespace SAS.StateMachineGraph
                 case StateMachineParameter.ParameterType.Bool:
                     return (m_Mode == Mode.If).ToString();
                 case StateMachineParameter.ParameterType.Int:
-                    return $"{m_Mode} {(int)m_FloatValue}";
+                    return ((int)m_FloatValue).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 case StateMachineParameter.ParameterType.Float:
-                    return $"{m_Mode} {m_FloatValue:F3}";
+                    return m_FloatValue.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
                 case StateMachineParameter.ParameterType.Trigger:
                     return "True";
                 case StateMachineParameter.ParameterType.Custom:

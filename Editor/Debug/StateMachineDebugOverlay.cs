@@ -10,14 +10,15 @@ namespace SAS.StateMachineGraph.Editor
         private const float TransitionHighlightWidth = 8f;
         private const float TransitionArrowSize = 18f;
 
-        internal static void DrawNodeOverlay(BaseNode node, Actor actor, string graphName)
+        internal static void DrawNodeOverlay(BaseNode node, Actor actor, string graphName, bool isLocated)
         {
             var session = StateMachineDebugSession.Instance;
-            if (!session.IsEnabled || node == null)
+            if (node == null || node is ParentStateMachineNode)
                 return;
 
-            if (node is ParentStateMachineNode)
-                return;
+            var rect = node.rect.ToRect();
+            if (isLocated)
+                DrawBorder(rect, StateMachineDebugStyles.LocatedBorder, 2f);
 
             var actorName = StateMachineDebugNodeKey.GetActorName(actor);
             if (string.IsNullOrEmpty(actorName))
@@ -30,13 +31,14 @@ namespace SAS.StateMachineGraph.Editor
             var hasEnterBreakpoint = session.HasBreakpoint(nodeKey, StateMachineDebugEventType.NodeEnter);
             var hasExitBreakpoint = session.HasBreakpoint(nodeKey, StateMachineDebugEventType.NodeExit);
             var isBreakpoint = hasEnterBreakpoint || hasExitBreakpoint;
-            var isActive = Application.isPlaying && nodeKey == session.CurrentNodeKey;
-            var isPaused = Application.isPlaying && nodeKey == session.PausedNodeKey;
+            var isActive = session.IsEnabled && Application.isPlaying && nodeKey == session.CurrentNodeKey &&
+                           (actor == null || actor == session.CurrentActor);
+            var isPaused = Application.isPlaying && nodeKey == session.PausedNodeKey &&
+                           (actor == null || actor == session.PausedActor);
 
             if (!isBreakpoint && !isActive && !isPaused)
                 return;
 
-            var rect = node.rect.ToRect();
             if (isActive)
                 DrawBorder(rect, StateMachineDebugStyles.ActiveBorder, 2f);
 
@@ -47,10 +49,13 @@ namespace SAS.StateMachineGraph.Editor
             }
 
             if (hasEnterBreakpoint)
-                DrawBreakpointDot(rect, 10f, StateMachineDebugStyles.Breakpoint);
+                DrawBreakpointDot(rect, 10f, session.IsEnabled && session.IsBreakpointEnabled(nodeKey, StateMachineDebugEventType.NodeEnter)
+                    ? StateMachineDebugStyles.Breakpoint : StateMachineDebugStyles.DisabledBreakpoint);
 
             if (hasExitBreakpoint)
-                DrawBreakpointDot(rect, hasEnterBreakpoint ? 20f : 10f, StateMachineDebugStyles.ExitBreakpoint);
+                DrawBreakpointDot(rect, hasEnterBreakpoint ? 20f : 10f,
+                    session.IsEnabled && session.IsBreakpointEnabled(nodeKey, StateMachineDebugEventType.NodeExit)
+                        ? StateMachineDebugStyles.ExitBreakpoint : StateMachineDebugStyles.DisabledBreakpoint);
         }
 
         internal static void DrawConnectionOverlay(
@@ -63,6 +68,9 @@ namespace SAS.StateMachineGraph.Editor
         {
             var session = StateMachineDebugSession.Instance;
             if (!session.IsEnabled || !Application.isPlaying || connection == null)
+                return;
+
+            if (actor != null && actor != session.LastTransitionActor)
                 return;
 
             if (connection.StartNode == null || connection.EndNode == null)

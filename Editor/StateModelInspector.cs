@@ -11,6 +11,9 @@ namespace SAS.StateMachineGraph.Editor
     [CustomEditor(typeof(StateModel))]
     public class StateModelInspector : UnityEditor.Editor
     {
+#if STATE_MACHINE_DEBUG
+        private readonly StateMachineDebugInspector _debugInspector = new();
+#endif
         private ReorderableList _stateActions;
         private ReorderableList _transitionStates;
         private Type[] _allActionTypes;
@@ -81,7 +84,11 @@ namespace SAS.StateMachineGraph.Editor
             EditorGUI.BeginChangeCheck();
          
             serializedObject.ApplyModifiedProperties();
-            StateMachineDebugInspector.DrawForState((StateModel)target, _runtimeStateMachineController, serializedObject, ResolveEffectiveAction);
+#if STATE_MACHINE_DEBUG
+            _debugInspector.DrawForNode((StateModel)target, _runtimeStateMachineController);
+#else
+            StateMachineDebugInspector.DrawForNode((StateModel)target, _runtimeStateMachineController);
+#endif
             Repaint();
         }
 

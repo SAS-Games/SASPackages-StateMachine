@@ -1,29 +1,43 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
-using System.Runtime.CompilerServices;
 using UnityEditor;
+using UnityEngine;
 
 namespace SAS.StateMachineGraph.Editor
 {
+    [InitializeOnLoad]
     internal sealed class StateMachineDebugSession
     {
-        private static readonly PropertyInfo GraphNameProperty =
-            typeof(RuntimeStateGraph).GetProperty("Name", BindingFlags.Instance | BindingFlags.NonPublic);
+        private const string BreakpointsPreference = "SAS.StateMachineDebugger.Breakpoints";
+        private const string EnabledPreference = "SAS.StateMachineDebugger.Enabled";
+#if STATE_MACHINE_DEBUG
+        internal const bool HasDetailedCapture = true;
         private static readonly StateMachineDebugTransitionStats[] EmptyTransitionStats =
-            new StateMachineDebugTransitionStats[0];
+            Array.Empty<StateMachineDebugTransitionStats>();
+#else
+        internal const bool HasDetailedCapture = false;
+#endif
 
         internal static StateMachineDebugSession Instance { get; } = new StateMachineDebugSession();
 
-        private readonly HashSet<StateMachineDebugBreakpoint> _breakpoints =
-            new HashSet<StateMachineDebugBreakpoint>();
-        private readonly Dictionary<string, StateMachineDebugNodeStats> _nodeStats =
-            new Dictionary<string, StateMachineDebugNodeStats>();
-        private readonly Dictionary<string, StateMachineDebugTransitionStats> _transitionStats =
-            new Dictionary<string, StateMachineDebugTransitionStats>();
-        private readonly Dictionary<string, List<StateMachineDebugTransitionStats>> _transitionStatsByNode =
-            new Dictionary<string, List<StateMachineDebugTransitionStats>>();
+        private readonly Dictionary<StateMachineDebugBreakpoint, bool> _breakpoints =
+            new Dictionary<StateMachineDebugBreakpoint, bool>();
+#if STATE_MACHINE_DEBUG
+        private readonly Dictionary<ITransitionNode, StateMachineDebugNodeStats> _nodeStats = new();
+        private readonly Dictionary<(ITransitionNode, TransitionState), StateMachineDebugTransitionStats> _transitionStats = new();
+        private readonly Dictionary<ITransitionNode, List<StateMachineDebugTransitionStats>> _transitionStatsByNode = new();
+#endif
         private bool _changedNotificationQueued;
+        private Actor _stepActor;
+
+        static StateMachineDebugSession()
+        {
+            Instance.RestoreBreakpoints();
+            if (SessionState.GetBool(EnabledPreference, false))
+                Instance.Enable();
+
+            EditorApplication.playModeStateChanged += Instance.OnPlayModeStateChanged;
+        }
 
         private StateMachineDebugSession()
         {
@@ -43,16 +57,15 @@ namespace SAS.StateMachineGraph.Editor
         internal bool IsEnabled { get; private set; }
         internal StateMachineDebugTimelineBuffer Timeline { get; }
         internal Actor CurrentActor { get; private set; }
+        internal Actor InspectedActor { get; set; }
         internal string CurrentActorName { get; private set; }
         internal RuntimeStateGraph CurrentGraph { get; private set; }
         internal string CurrentGraphName { get; private set; }
         internal ITransitionNode CurrentNode { get; private set; }
         internal string CurrentNodeKey { get; private set; }
         internal State CurrentState { get; private set; }
-        internal IStateAction CurrentAction { get; private set; }
-        internal bool HasCurrentActionExecuteEvent { get; private set; }
-        internal ActionExecuteEvent CurrentActionExecuteEvent { get; private set; }
         internal TransitionState LastTransition { get; private set; }
+        internal Actor LastTransitionActor { get; private set; }
         internal ITransitionNode LastTransitionSource { get; private set; }
         internal ITransitionNode LastTransitionTarget { get; private set; }
         internal string LastTransitionSourceKey { get; private set; }
@@ -60,11 +73,17 @@ namespace SAS.StateMachineGraph.Editor
         internal int LastTransitionFrame { get; private set; }
         internal float LastTransitionTime { get; private set; }
         internal ITransitionNode PausedNode { get; private set; }
+        internal Actor PausedActor { get; private set; }
+        internal bool PausedAfterStateStep { get; private set; }
+        internal StateMachineDebugEventType PausedEventType { get; private set; }
+        internal int PausedFrame { get; private set; }
+        internal int PauseVersion { get; private set; }
+        internal Actor StepActor => _stepActor;
         internal string PausedNodeKey { get; private set; }
         internal string LastBreakpointHitKey { get; private set; }
         internal StateMachineDebugEventType LastBreakpointHitEventType { get; private set; }
         internal int LastBreakpointHitFrame { get; private set; }
-        internal IEnumerable<StateMachineDebugBreakpoint> Breakpoints => _breakpoints;
+        internal IEnumerable<StateMachineDebugBreakpoint> Breakpoints => _breakpoints.Keys;
         internal int BreakpointCount => _breakpoints.Count;
 
         internal void Enable()
@@ -73,8 +92,12 @@ namespace SAS.StateMachineGraph.Editor
                 return;
 
             StateMachineDebugRuntime.EventEmitted += OnDebugEvent;
+#if STATE_MACHINE_DEBUG
+            StateMachineDebugRuntime.CaptureValuesInEditor = true;
+#endif
             EditorApplication.pauseStateChanged += OnEditorPauseStateChanged;
             IsEnabled = true;
+            SessionState.SetBool(EnabledPreference, true);
             NotifyChanged();
         }
 
@@ -84,8 +107,14 @@ namespace SAS.StateMachineGraph.Editor
                 return;
 
             StateMachineDebugRuntime.EventEmitted -= OnDebugEvent;
+#if STATE_MACHINE_DEBUG
+            StateMachineDebugRuntime.CaptureValuesInEditor = false;
+#endif
             EditorApplication.pauseStateChanged -= OnEditorPauseStateChanged;
             IsEnabled = false;
+            _stepActor = null;
+            ClearPauseState();
+            SessionState.SetBool(EnabledPreference, false);
             NotifyChanged();
         }
 
@@ -94,6 +123,7 @@ namespace SAS.StateMachineGraph.Editor
             if (!EditorApplication.isPlaying)
                 return;
 
+            _stepActor = null;
             EditorApplication.isPaused = true;
             NotifyChanged();
         }
@@ -103,6 +133,7 @@ namespace SAS.StateMachineGraph.Editor
             if (!EditorApplication.isPlaying)
                 return;
 
+            _stepActor = null;
             ClearPauseState();
             EditorApplication.isPaused = false;
             NotifyChanged();
@@ -113,6 +144,7 @@ namespace SAS.StateMachineGraph.Editor
             if (!EditorApplication.isPlaying)
                 return;
 
+            _stepActor = null;
             ClearPauseState();
             if (!EditorApplication.isPaused)
                 EditorApplication.isPaused = true;
@@ -121,12 +153,26 @@ namespace SAS.StateMachineGraph.Editor
             NotifyChanged();
         }
 
-        internal void Clear()
+        internal bool StepToNextState(Actor actor)
+        {
+            if (!IsEnabled || !EditorApplication.isPlaying || !EditorApplication.isPaused || actor == null)
+                return false;
+
+            ClearPauseState();
+            _stepActor = actor;
+            EditorApplication.isPaused = false;
+            NotifyChanged();
+            return true;
+        }
+
+        internal void Clear(bool resetPause = true)
         {
             Timeline.Clear();
+#if STATE_MACHINE_DEBUG
             _nodeStats.Clear();
             _transitionStats.Clear();
             _transitionStatsByNode.Clear();
+#endif
             CurrentActor = null;
             CurrentActorName = string.Empty;
             CurrentGraph = null;
@@ -134,21 +180,21 @@ namespace SAS.StateMachineGraph.Editor
             CurrentNode = null;
             CurrentNodeKey = string.Empty;
             CurrentState = null;
-            CurrentAction = null;
-            HasCurrentActionExecuteEvent = false;
-            CurrentActionExecuteEvent = default;
             LastTransition = null;
+            LastTransitionActor = null;
             LastTransitionSource = null;
             LastTransitionTarget = null;
             LastTransitionSourceKey = string.Empty;
             LastTransitionTargetKey = string.Empty;
             LastTransitionFrame = 0;
             LastTransitionTime = 0f;
-            PausedNode = null;
-            PausedNodeKey = string.Empty;
-            LastBreakpointHitKey = string.Empty;
-            LastBreakpointHitEventType = StateMachineDebugEventType.NodeEnter;
-            LastBreakpointHitFrame = 0;
+            if (resetPause || PausedNode == null)
+            {
+                ClearPauseState();
+                LastBreakpointHitKey = string.Empty;
+                LastBreakpointHitEventType = StateMachineDebugEventType.NodeEnter;
+                LastBreakpointHitFrame = 0;
+            }
             NotifyChanged();
         }
 
@@ -165,8 +211,11 @@ namespace SAS.StateMachineGraph.Editor
             if (!IsBreakpointEvent(eventType))
                 return;
 
-            if (_breakpoints.Add(new StateMachineDebugBreakpoint(nodeKey, eventType)))
-                NotifyChanged();
+            if (_breakpoints.TryAdd(new StateMachineDebugBreakpoint(nodeKey, eventType), true))
+            {
+                Enable();
+                SaveBreakpoints();
+            }
         }
 
         internal void RemoveBreakpoint(string nodeKey)
@@ -177,7 +226,7 @@ namespace SAS.StateMachineGraph.Editor
             var removed = _breakpoints.Remove(new StateMachineDebugBreakpoint(nodeKey, StateMachineDebugEventType.NodeEnter));
             removed |= _breakpoints.Remove(new StateMachineDebugBreakpoint(nodeKey, StateMachineDebugEventType.NodeExit));
             if (removed)
-                NotifyChanged();
+                SaveBreakpoints();
         }
 
         internal void RemoveBreakpoint(string nodeKey, StateMachineDebugEventType eventType)
@@ -189,7 +238,7 @@ namespace SAS.StateMachineGraph.Editor
                 return;
 
             if (_breakpoints.Remove(new StateMachineDebugBreakpoint(nodeKey, eventType)))
-                NotifyChanged();
+                SaveBreakpoints();
         }
 
         internal void ToggleBreakpoint(string nodeKey)
@@ -205,13 +254,10 @@ namespace SAS.StateMachineGraph.Editor
             if (!IsBreakpointEvent(eventType))
                 return;
 
-            var breakpoint = new StateMachineDebugBreakpoint(nodeKey, eventType);
-            if (_breakpoints.Contains(breakpoint))
-                _breakpoints.Remove(breakpoint);
+            if (HasBreakpoint(nodeKey, eventType))
+                RemoveBreakpoint(nodeKey, eventType);
             else
-                _breakpoints.Add(breakpoint);
-
-            NotifyChanged();
+                AddBreakpoint(nodeKey, eventType);
         }
 
         internal bool HasBreakpoint(string nodeKey)
@@ -224,7 +270,22 @@ namespace SAS.StateMachineGraph.Editor
         {
             return !string.IsNullOrEmpty(nodeKey) &&
                    IsBreakpointEvent(eventType) &&
-                   _breakpoints.Contains(new StateMachineDebugBreakpoint(nodeKey, eventType));
+                   _breakpoints.ContainsKey(new StateMachineDebugBreakpoint(nodeKey, eventType));
+        }
+
+        internal bool IsBreakpointEnabled(string nodeKey, StateMachineDebugEventType eventType) =>
+            IsBreakpointEnabled(new StateMachineDebugBreakpoint(nodeKey, eventType));
+
+        internal bool IsBreakpointEnabled(StateMachineDebugBreakpoint breakpoint) =>
+            _breakpoints.TryGetValue(breakpoint, out bool enabled) && enabled;
+
+        internal void SetBreakpointEnabled(StateMachineDebugBreakpoint breakpoint, bool enabled)
+        {
+            if (!_breakpoints.TryGetValue(breakpoint, out bool previous) || previous == enabled)
+                return;
+
+            _breakpoints[breakpoint] = enabled;
+            SaveBreakpoints();
         }
 
         internal void ClearBreakpoints()
@@ -233,42 +294,93 @@ namespace SAS.StateMachineGraph.Editor
                 return;
 
             _breakpoints.Clear();
+            SaveBreakpoints();
+        }
+
+        [Serializable]
+        private sealed class SavedBreakpoints
+        {
+            public SavedBreakpoint[] entries;
+        }
+
+        [Serializable]
+        private struct SavedBreakpoint
+        {
+            public string nodeKey;
+            public StateMachineDebugEventType eventType;
+            public bool enabled;
+        }
+
+        private void SaveBreakpoints()
+        {
+            var saved = new SavedBreakpoints { entries = new SavedBreakpoint[_breakpoints.Count] };
+            int index = 0;
+            foreach (var pair in _breakpoints)
+            {
+                saved.entries[index++] = new SavedBreakpoint
+                {
+                    nodeKey = pair.Key.NodeKey,
+                    eventType = pair.Key.EventType,
+                    enabled = pair.Value
+                };
+            }
+            SessionState.SetString(BreakpointsPreference, JsonUtility.ToJson(saved));
             NotifyChanged();
         }
 
-        internal bool TryGetNodeStats(string nodeKey, out StateMachineDebugNodeStats stats)
+        private void RestoreBreakpoints()
         {
-            if (string.IsNullOrEmpty(nodeKey))
+            string json = SessionState.GetString(BreakpointsPreference, string.Empty);
+            if (string.IsNullOrEmpty(json))
+                return;
+
+            var saved = JsonUtility.FromJson<SavedBreakpoints>(json);
+            if (saved?.entries == null)
+                return;
+
+            foreach (var entry in saved.entries)
+            {
+                if (!string.IsNullOrEmpty(entry.nodeKey) && IsBreakpointEvent(entry.eventType))
+                    _breakpoints[new StateMachineDebugBreakpoint(entry.nodeKey, entry.eventType)] = entry.enabled;
+            }
+        }
+
+#if STATE_MACHINE_DEBUG
+        internal bool TryGetNodeStats(ITransitionNode node, out StateMachineDebugNodeStats stats)
+        {
+            if (node == null)
             {
                 stats = null;
                 return false;
             }
 
-            return _nodeStats.TryGetValue(nodeKey, out stats);
+            return _nodeStats.TryGetValue(node, out stats);
         }
 
-        internal bool TryGetActionStats(string nodeKey, string actionTypeName, ActionExecuteEvent executeEvent, out StateMachineDebugActionStats stats)
+        internal bool TryGetActionStats(State state, int actionIndex, ActionExecuteEvent executeEvent, out StateMachineDebugActionStats stats)
         {
             stats = null;
-            return TryGetNodeStats(nodeKey, out var nodeStats) &&
-                   nodeStats.TryGetActionStats(actionTypeName, executeEvent, out stats);
+            return TryGetNodeStats(state, out var nodeStats) &&
+                   nodeStats.TryGetActionStats(actionIndex, executeEvent, out stats);
         }
 
-        internal IReadOnlyList<StateMachineDebugTransitionStats> GetTransitionStats(string nodeKey)
+        internal IReadOnlyList<StateMachineDebugTransitionStats> GetTransitionStats(ITransitionNode node)
         {
-            if (string.IsNullOrEmpty(nodeKey) ||
-                !_transitionStatsByNode.TryGetValue(nodeKey, out var stats))
+            if (node == null || !_transitionStatsByNode.TryGetValue(node, out var stats))
             {
                 return EmptyTransitionStats;
             }
 
             return stats;
         }
+#endif
 
         private void OnDebugEvent(StateMachineDebugEvent debugEvent)
         {
             UpdateCurrentState(debugEvent);
+#if STATE_MACHINE_DEBUG
             UpdateStats(debugEvent);
+#endif
             Timeline.Add(CreateTimelineEntry(debugEvent));
             TryHandleBreakpoint(debugEvent);
             NotifyChanged();
@@ -279,21 +391,15 @@ namespace SAS.StateMachineGraph.Editor
             CurrentActor = debugEvent.Actor;
             CurrentActorName = StateMachineDebugNodeKey.GetActorName(debugEvent.Actor);
             CurrentGraph = debugEvent.Graph;
-            CurrentGraphName = GetGraphName(debugEvent.Graph);
+            CurrentGraphName = debugEvent.Graph?.Name ?? string.Empty;
             CurrentNode = debugEvent.Node;
             CurrentNodeKey = StateMachineDebugNodeKey.Create(CurrentActorName, CurrentGraphName, StateMachineDebugNodeKey.GetNodeName(CurrentNode));
             CurrentState = debugEvent.State ?? debugEvent.Node?.ActiveState;
 
-            if (IsActionEvent(debugEvent.EventType))
-            {
-                CurrentAction = debugEvent.StateAction;
-                CurrentActionExecuteEvent = debugEvent.ActionExecuteEvent;
-                HasCurrentActionExecuteEvent = true;
-            }
-
             if (debugEvent.EventType == StateMachineDebugEventType.TransitionTaken)
             {
                 LastTransition = debugEvent.TransitionState;
+                LastTransitionActor = debugEvent.Actor;
                 LastTransitionSource = debugEvent.Node;
                 LastTransitionTarget = debugEvent.TargetNode;
                 LastTransitionSourceKey = CurrentNodeKey;
@@ -306,15 +412,15 @@ namespace SAS.StateMachineGraph.Editor
             }
         }
 
+#if STATE_MACHINE_DEBUG
         private void UpdateStats(StateMachineDebugEvent debugEvent)
         {
-            if (string.IsNullOrEmpty(CurrentNodeKey))
+            if (debugEvent.Node == null)
                 return;
 
-            var nodeStats = GetOrCreateNodeStats(CurrentNodeKey);
             if (debugEvent.EventType == StateMachineDebugEventType.NodeEnter)
             {
-                nodeStats.RecordEnter(debugEvent.FrameCount, debugEvent.Realtime);
+                GetOrCreateNodeStats(debugEvent.Node).RecordEnter(debugEvent.FrameCount, debugEvent.Realtime);
                 return;
             }
 
@@ -324,83 +430,110 @@ namespace SAS.StateMachineGraph.Editor
                 return;
             }
 
-            if (!IsActionEvent(debugEvent.EventType) || debugEvent.StateAction == null)
+            if (!IsActionEvent(debugEvent.EventType) || debugEvent.State == null ||
+                debugEvent.StateAction == null || debugEvent.ActionIndex < 0)
                 return;
 
-            var actionTypeName = GetActionTypeName(debugEvent.StateAction);
-            var actionStats = nodeStats.GetOrCreateActionStats(actionTypeName, debugEvent.ActionExecuteEvent);
+            var actionStats = GetOrCreateNodeStats(debugEvent.State)
+                .GetOrCreateActionStats(debugEvent.ActionIndex, debugEvent.ActionExecuteEvent);
             if (debugEvent.EventType == StateMachineDebugEventType.BeforeAction)
-                actionStats.RecordBeforeExecute(debugEvent.ActionExecuteEvent, debugEvent.StateAction);
+                actionStats.RecordBeforeExecute();
             else
-                actionStats.RecordAfterExecute(debugEvent.ActionExecuteEvent, debugEvent.StateAction, debugEvent.FrameCount, debugEvent.Realtime);
+                actionStats.RecordAfterExecute(debugEvent.FrameCount, debugEvent.Realtime);
         }
 
         private void RecordTransitionEvaluation(StateMachineDebugEvent debugEvent)
         {
-            if (debugEvent.TransitionState == null || string.IsNullOrEmpty(CurrentNodeKey))
+            if (debugEvent.TransitionState == null)
                 return;
 
-            var transitionKey = CreateTransitionStatsKey(CurrentNodeKey, debugEvent.TransitionState);
+            var transitionKey = (debugEvent.Node, debugEvent.TransitionState);
             if (!_transitionStats.TryGetValue(transitionKey, out var stats))
             {
-                stats = new StateMachineDebugTransitionStats(CurrentNodeKey, transitionKey);
+                stats = new StateMachineDebugTransitionStats();
                 _transitionStats.Add(transitionKey, stats);
 
-                if (!_transitionStatsByNode.TryGetValue(CurrentNodeKey, out var nodeTransitions))
+                if (!_transitionStatsByNode.TryGetValue(debugEvent.Node, out var nodeTransitions))
                 {
                     nodeTransitions = new List<StateMachineDebugTransitionStats>();
-                    _transitionStatsByNode.Add(CurrentNodeKey, nodeTransitions);
+                    _transitionStatsByNode.Add(debugEvent.Node, nodeTransitions);
                 }
 
                 nodeTransitions.Add(stats);
             }
 
             var targetName = StateMachineDebugNodeKey.GetNodeName(debugEvent.TargetNode);
-            var targetKey = StateMachineDebugNodeKey.Create(CurrentActorName, CurrentGraphName, targetName);
             stats.RecordEvaluation(
                 targetName,
-                targetKey,
                 debugEvent.FrameCount,
                 debugEvent.Realtime,
                 debugEvent.HasTransitionResult,
                 debugEvent.TransitionResult,
+                debugEvent.IsWaitingForExitTime,
                 debugEvent.ConditionResults);
         }
 
-        private StateMachineDebugNodeStats GetOrCreateNodeStats(string nodeKey)
+        private StateMachineDebugNodeStats GetOrCreateNodeStats(ITransitionNode node)
         {
-            if (!_nodeStats.TryGetValue(nodeKey, out var stats))
+            if (!_nodeStats.TryGetValue(node, out var stats))
             {
-                stats = new StateMachineDebugNodeStats(nodeKey);
-                _nodeStats.Add(nodeKey, stats);
+                stats = new StateMachineDebugNodeStats();
+                _nodeStats.Add(node, stats);
             }
 
             return stats;
         }
+#endif
 
         private void TryHandleBreakpoint(StateMachineDebugEvent debugEvent)
         {
-            if (!IsBreakpointEvent(debugEvent.EventType))
+            if (!EditorApplication.isPlaying || PausedNode != null)
                 return;
 
-            if (!HasBreakpoint(CurrentNodeKey, debugEvent.EventType))
+            bool hit = IsBreakpointEnabled(CurrentNodeKey, debugEvent.EventType);
+            bool stepped = _stepActor != null && debugEvent.Actor == _stepActor &&
+                           debugEvent.EventType == StateMachineDebugEventType.NodeEnter && debugEvent.State != null;
+            if (!hit && !stepped)
                 return;
 
+            _stepActor = null;
+            PausedActor = debugEvent.Actor;
             PausedNode = CurrentNode;
             PausedNodeKey = CurrentNodeKey;
-            LastBreakpointHitKey = CurrentNodeKey;
-            LastBreakpointHitEventType = debugEvent.EventType;
-            LastBreakpointHitFrame = debugEvent.FrameCount;
+            PausedAfterStateStep = stepped && !hit;
+            PausedEventType = debugEvent.EventType;
+            PausedFrame = debugEvent.FrameCount;
+            PauseVersion++;
+            if (hit)
+            {
+                LastBreakpointHitKey = CurrentNodeKey;
+                LastBreakpointHitEventType = debugEvent.EventType;
+                LastBreakpointHitFrame = debugEvent.FrameCount;
+            }
             EditorApplication.isPaused = true;
+        }
+
+        private void OnPlayModeStateChanged(PlayModeStateChange state)
+        {
+            if (state == PlayModeStateChange.EnteredEditMode || state == PlayModeStateChange.ExitingPlayMode)
+            {
+                _stepActor = null;
+                Clear();
+            }
         }
 
         private void OnEditorPauseStateChanged(PauseState pauseState)
         {
-            if (pauseState != PauseState.Unpaused)
-                return;
-
-            if (ClearPauseState())
+            if (pauseState == PauseState.Unpaused)
+            {
+                if (ClearPauseState())
+                    NotifyChanged();
+            }
+            else if (PausedNode == null && _stepActor != null)
+            {
+                _stepActor = null;
                 NotifyChanged();
+            }
         }
 
         private bool ClearPauseState()
@@ -410,6 +543,8 @@ namespace SAS.StateMachineGraph.Editor
 
             PausedNode = null;
             PausedNodeKey = string.Empty;
+            PausedActor = null;
+            PausedAfterStateStep = false;
             return true;
         }
 
@@ -440,20 +575,6 @@ namespace SAS.StateMachineGraph.Editor
         {
             return eventType == StateMachineDebugEventType.NodeEnter ||
                    eventType == StateMachineDebugEventType.NodeExit;
-        }
-
-        private static string CreateTransitionStatsKey(string nodeKey, TransitionState transitionState)
-        {
-            return $"{nodeKey}|{RuntimeHelpers.GetHashCode(transitionState)}";
-        }
-
-        private static string GetGraphName(RuntimeStateGraph graph)
-        {
-            if (graph == null)
-                return string.Empty;
-
-            var graphName = GraphNameProperty?.GetValue(graph, null) as string;
-            return string.IsNullOrEmpty(graphName) ? graph.GetType().Name : graphName;
         }
 
         private static string GetStateName(State state)

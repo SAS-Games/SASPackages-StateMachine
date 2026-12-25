@@ -17,9 +17,11 @@ namespace SAS.StateMachineGraph
         internal float TimeElapsed = 0;
 
 #if STATE_MACHINE_DEBUG
-        private StateMachineDebugConditionResult[] _lastDebugConditionResults = new StateMachineDebugConditionResult[0];
+        private StateMachineDebugConditionResult[] _debugConditionTemplates;
+        private StateMachineDebugConditionResult[] _lastDebugConditionResults = Array.Empty<StateMachineDebugConditionResult>();
 
         internal StateMachineDebugConditionResult[] DebugConditionResults => _lastDebugConditionResults;
+        internal bool DebugIsWaitingForExitTime { get; private set; }
 #else
         internal StateMachineDebugConditionResult[] DebugConditionResults => null;
 #endif
@@ -28,18 +30,29 @@ namespace SAS.StateMachineGraph
 
         internal bool TryGetTransition(StateMachine stateMachine, out ITransitionNode node)
         {
-#if STATE_MACHINE_DEBUG
-            PrepareDebugConditionResults();
-#endif
             var timeElapsed = !HasExitTime || TimeElapsed > ExitTime;
             TimeElapsed += Time.deltaTime;
+#if STATE_MACHINE_DEBUG
+            bool capture = StateMachineDebugRuntime.IsCapturingValues;
+            if (capture)
+            {
+                DebugIsWaitingForExitTime = !timeElapsed;
+                PrepareDebugConditionResults();
+            }
+            node = timeElapsed && ShouldTransition(stateMachine, capture) ? TargetNode : null;
+#else
             node = timeElapsed && ShouldTransition(stateMachine) ? TargetNode : null;
+#endif
             if (node != null)
                 ApplyEntryOverrides();
             return node != null;
         }
 
-        private bool ShouldTransition(StateMachine stateMachine)
+        private bool ShouldTransition(StateMachine stateMachine
+#if STATE_MACHINE_DEBUG
+            , bool capture
+#endif
+            )
         {
             if (Conditions == null)
                 return true;
@@ -47,14 +60,17 @@ namespace SAS.StateMachineGraph
             for (int i = 0; i < Conditions.Length; ++i)
             {
 #if STATE_MACHINE_DEBUG
-                var conditionResult = Conditions[i].EvaluateDebug(stateMachine, i);
-                RecordDebugConditionResult(i, conditionResult);
-                if (!conditionResult.Result)
-                    return false;
-#else
+                if (capture)
+                {
+                    var conditionResult = Conditions[i].EvaluateDebug(stateMachine, _debugConditionTemplates[i]);
+                    _lastDebugConditionResults[i] = conditionResult;
+                    if (!conditionResult.Result)
+                        return false;
+                    continue;
+                }
+#endif
                 if (!Conditions[i].IsValid(stateMachine))
                     return false;
-#endif
             }
 
             return true;
@@ -64,28 +80,17 @@ namespace SAS.StateMachineGraph
         private void PrepareDebugConditionResults()
         {
             if (Conditions == null || Conditions.Length == 0)
-            {
-                _lastDebugConditionResults = new StateMachineDebugConditionResult[0];
                 return;
-            }
 
-            if (_lastDebugConditionResults == null || _lastDebugConditionResults.Length != Conditions.Length)
+            if (_debugConditionTemplates == null)
+            {
+                _debugConditionTemplates = new StateMachineDebugConditionResult[Conditions.Length];
                 _lastDebugConditionResults = new StateMachineDebugConditionResult[Conditions.Length];
-
-            for (int i = 0; i < Conditions.Length; ++i)
-                _lastDebugConditionResults[i] = Conditions[i].CreateDebugConditionResult(i);
-        }
-
-        private void RecordDebugConditionResult(int index, StateMachineDebugConditionResult conditionResult)
-        {
-            if (_lastDebugConditionResults == null ||
-                index < 0 ||
-                index >= _lastDebugConditionResults.Length)
-            {
-                return;
+                for (int i = 0; i < Conditions.Length; i++)
+                    _debugConditionTemplates[i] = Conditions[i].CreateDebugConditionResult(i);
             }
 
-            _lastDebugConditionResults[index] = conditionResult;
+            Array.Copy(_debugConditionTemplates, _lastDebugConditionResults, Conditions.Length);
         }
 #endif
 

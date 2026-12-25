@@ -73,6 +73,9 @@ namespace SAS.StateMachineGraph
                     model.InitializeTransitions(stateMachine, cachedNodes, cachedTriggers);
             }
 
+#if UNITY_EDITOR && STATE_MACHINE_DEBUG
+            stateMachine.DebugNodes = cachedNodes;
+#endif
             return stateMachine;
         }
 

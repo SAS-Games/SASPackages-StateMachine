@@ -7,9 +7,8 @@ using UnityEngine;
 namespace SAS.StateMachineGraph.Editor
 {
     [ExecuteInEditMode]
-    internal class StateMachineEditorWindow : GridEditorWindow
+    internal partial class StateMachineEditorWindow : GridEditorWindow
     {
-        private const float DebugToolbarWidth = 430f;
         private const float ToolbarHeight = 20f;
         private const double PseudoNodeHighlightDuration = 0.35d;
 
@@ -20,7 +19,7 @@ namespace SAS.StateMachineGraph.Editor
 
         private List<BaseNode> _nodes = new List<BaseNode>();
         private readonly Dictionary<string, double> _pseudoNodeHighlightUntil = new Dictionary<string, double>();
-        private Actor Actor => Selection.activeGameObject?.GetComponent<Actor>();
+        private Actor Actor => _debugActor != null ? _debugActor : Selection.activeGameObject?.GetComponent<Actor>();
 
         private List<StateMachineModel> _selectedChildStateMachines = new List<StateMachineModel>();
         private StateMachineModel SelectedStateMachineModel
@@ -65,6 +64,9 @@ namespace SAS.StateMachineGraph.Editor
                 return;
             
             var stateMachineModel = Selection.activeObject as RuntimeStateMachineController;
+            var selectedActor = Selection.activeGameObject?.GetComponent<Actor>();
+            if (stateMachineModel != null)
+                SetDebuggerActor(null);
             if (Selection.activeObject is StateMachineOverrideController)
             {
                 SelectedStateMachineOverrideController = (stateMachineModel as StateMachineOverrideController);
@@ -75,10 +77,12 @@ namespace SAS.StateMachineGraph.Editor
 
             if (stateMachineModel == null)
             {
-                if (Actor != null)
+                if (selectedActor != null)
                 {
-                    var actorSO = new SerializedObject(Actor);
+                    var actorSO = new SerializedObject(selectedActor);
                     stateMachineModel = actorSO.FindProperty("m_Controller").objectReferenceValue as RuntimeStateMachineController;
+                    if (stateMachineModel != null)
+                        SetDebuggerActor(selectedActor);
                     if (stateMachineModel is StateMachineOverrideController)
                     {
                         SelectedStateMachineOverrideController = (stateMachineModel as StateMachineOverrideController);
@@ -116,16 +120,21 @@ namespace SAS.StateMachineGraph.Editor
 
         protected void OnEnable()
         {
-            StateMachineDebugSession.Instance.Changed += Repaint;
+            StateMachineDebugSession.Instance.Changed += OnDebugSessionChanged;
             StateMachineDebugRuntime.EventEmitted += OnStateMachineRuntimeEvent;
             EditorApplication.pauseStateChanged += OnEditorPauseStateChanged;
             EditorApplication.playModeStateChanged += OnEditorPlayModeStateChanged;
+            if (_debugActor != null)
+                SetDebuggerActor(_debugActor);
             OnSelectionChange();
         }
 
         private void OnDisable()
         {
-            StateMachineDebugSession.Instance.Changed -= Repaint;
+            var session = StateMachineDebugSession.Instance;
+            session.Changed -= OnDebugSessionChanged;
+            if (session.InspectedActor == _debugActor)
+                session.InspectedActor = null;
             StateMachineDebugRuntime.EventEmitted -= OnStateMachineRuntimeEvent;
             EditorApplication.pauseStateChanged -= OnEditorPauseStateChanged;
             EditorApplication.playModeStateChanged -= OnEditorPlayModeStateChanged;
@@ -191,6 +200,8 @@ namespace SAS.StateMachineGraph.Editor
         {
             _transition.Clear();
             _nodes.Clear();
+            _debugViewOffset = Vector2.zero;
+            _debugLocatedNode = null;
 
             if (SelectedStateMachineModel == null)
                 return;
@@ -313,6 +324,10 @@ namespace SAS.StateMachineGraph.Editor
 
         protected override void OnGUI()
         {
+            var mouse = Event.current.mousePosition;
+            var sidebar = GetSidebarRect(position.size);
+            bool pointerEvent = Event.current.isMouse || Event.current.type == EventType.ScrollWheel;
+            bool overEditorControls = pointerEvent && (mouse.y < ToolbarHeight || sidebar.Contains(mouse));
             var rect = position;
             rect.x -= position.x;
             rect.y -= position.y;
@@ -320,22 +335,28 @@ namespace SAS.StateMachineGraph.Editor
 
             EditorZoomArea.Begin(Zoom, rect);
             base.OnGUI();
-            DrawStateMachineWindow();
-            EditorZoomArea.End();
+            var matrix = GUI.matrix;
+            try
+            {
+                GUI.matrix = matrix * Matrix4x4.Translate(_debugViewOffset);
+                DrawStateMachineWindow(overEditorControls);
+            }
+            finally
+            {
+                GUI.matrix = matrix;
+                EditorZoomArea.End();
+            }
 
             DrawToolBar();
-            DrawParameterWindow();
-            
+            DrawSidebar(sidebar);
 
             if (IsGraphReadOnly)
-                DrawReadOnlyOverlay();
-
-            EditorUtilities.VerticalLine(new Rect(Mathf.Max(200, position.width / 5) - 2, 1, position.width, position.height), 2, Color.black);
+                DrawReadOnlyOverlay(sidebar.width);
         }
         
-        private void DrawReadOnlyOverlay()
+        private void DrawReadOnlyOverlay(float sidebarWidth)
         {
-            var rect = new Rect(0, 0, position.width, 24);
+            var rect = new Rect(0, 0, sidebarWidth, ToolbarHeight);
             EditorGUI.DrawRect(rect, new Color(0f, 0f, 0f, 0.25f));
             GUI.Label(rect, IsRuntimeControllerReadOnly ? "Runtime Controller - Read Only" : "Override Controller - Read Only", EditorStyles.boldLabel);
         }
@@ -346,7 +367,7 @@ namespace SAS.StateMachineGraph.Editor
             this.Repaint();
         }
 
-        private void DrawStateMachineWindow()
+        private void DrawStateMachineWindow(bool overEditorControls)
         {
             if (_runtimeStateMachineController == null)
                 return;
@@ -359,6 +380,17 @@ namespace SAS.StateMachineGraph.Editor
             _transition?.DrawConnections();
             _transition?.DrawDebugOverlays(actor, graphName);
             DrawNodes(actor, graphName);
+            if (overEditorControls)
+            {
+                if (Event.current.type == EventType.MouseUp && Event.current.button == 0)
+                {
+                    foreach (var node in _nodes)
+                        node.CancelPointerInteraction();
+                    _transition?.ClearConnectionSelection();
+                }
+                return;
+            }
+
             ProcessNodeEvents(Event.current, actor, graphName);
             _transition?.ProcessConnectionEvents(Event.current, IsGraphReadOnly);
             ProcessMouseEvent(Event.current);
@@ -367,23 +399,19 @@ namespace SAS.StateMachineGraph.Editor
         private void DrawToolBar()
         {
             EditorUtilities.HorizontalLine(new Rect(0, -2, position.width, 21), 22, new Color(0.2196079f, 0.2196079f, 0.2196079f));
-            var debugToolbarWidth = Mathf.Min(DebugToolbarWidth, Mathf.Max(0f, position.width - Mathf.Max(200, position.width / 5) - 8f));
+            var debugToolbarWidth = Mathf.Min(215f, Mathf.Max(0f, position.width - GetSidebarRect(position.size).width - 8f));
             DrawStateMachineToolBar(new Rect(0, -1, position.width - debugToolbarWidth - 4f, ToolbarHeight));
             DrawDebugToolBar(new Rect(position.width - debugToolbarWidth - 2f, -1, debugToolbarWidth, ToolbarHeight));
             EditorUtilities.HorizontalLine(new Rect(0, 20, position.width, 21), 1, Color.black);
         }
 
-        private void DrawParameterWindow()
+        private void DrawParameterSidebar(Rect area)
         {
-            BeginWindows();
-
             var parameterController = GetParameterController();
             if (_parameterEditor == null || _parameterEditor.TargetController != parameterController)
                 _parameterEditor = new StateMachineParameterEditor(parameterController);
 
-            var windowRect = GUI.Window(1, new Rect(0, -2, Mathf.Max(200, position.width / 5), position.height - 2), id=>_parameterEditor.DrawParametersWindow(id, IsParameterWindowReadOnly(parameterController)), "", new GUIStyle());
-            _parameterEditor.DrawRect(windowRect);
-            EndWindows();
+            _parameterEditor.DrawParameters(area, IsParameterWindowReadOnly(parameterController));
         }
 
         private RuntimeStateMachineController GetParameterController()
@@ -409,7 +437,7 @@ namespace SAS.StateMachineGraph.Editor
             if (SelectedStateMachineModel == null)
                 return;
 
-            rect.x = Mathf.Max(200, position.width / 5) - 10;
+            rect.x = GetSidebarRect(position.size).width + 4f;
             rect.width = Mathf.Max(0f, rect.width - rect.x);
             if (rect.width <= 20f)
                 return;
@@ -422,63 +450,6 @@ namespace SAS.StateMachineGraph.Editor
             {
                 _selectedChildStateMachines.RemoveRange(selectedIndex + 1, (_selectedChildStateMachines.Count - selectedIndex) - 1);
                 CreateSelectedStateMachineNodes();
-            }
-        }
-
-        private void DrawDebugToolBar(Rect rect)
-        {
-            if (rect.width <= 260f)
-                return;
-
-            var session = StateMachineDebugSession.Instance;
-            GUI.BeginGroup(rect);
-            try
-            {
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    var enabled = GUILayout.Toggle(session.IsEnabled, "Debug", EditorStyles.toolbarButton, GUILayout.Width(60));
-                    if (enabled != session.IsEnabled)
-                    {
-                        if (enabled)
-                            session.Enable();
-                        else
-                            session.Disable();
-                    }
-
-                    if (GUILayout.Button("Clear", EditorStyles.toolbarButton, GUILayout.Width(45)))
-                        session.Clear();
-
-                    if (GUILayout.Button("Clear BP", EditorStyles.toolbarButton, GUILayout.Width(65)))
-                        session.ClearBreakpoints();
-
-                    using (new EditorGUI.DisabledScope(!EditorApplication.isPlaying))
-                    {
-                        var pauseLabel = EditorApplication.isPaused ? "Resume" : "Pause";
-                        if (GUILayout.Button(pauseLabel, EditorStyles.toolbarButton, GUILayout.Width(65)))
-                        {
-                            if (EditorApplication.isPaused)
-                                session.Resume();
-                            else
-                                session.Pause();
-                        }
-
-                        using (new EditorGUI.DisabledScope(!EditorApplication.isPaused))
-                        {
-                            if (GUILayout.Button("Next Frame", EditorStyles.toolbarButton, GUILayout.Width(80)))
-                                session.StepFrame();
-                        }
-                    }
-
-#if !STATE_MACHINE_DEBUG
-                    GUILayout.Label("No Symbol", EditorStyles.miniLabel, GUILayout.Width(65));
-#else
-                    GUILayout.Label($"BP {session.BreakpointCount}", EditorStyles.miniLabel, GUILayout.Width(40));
-#endif
-                }
-            }
-            finally
-            {
-                GUI.EndGroup();
             }
         }
 
@@ -520,7 +491,7 @@ namespace SAS.StateMachineGraph.Editor
             {
                 node.SetDebugContext(actor, graphName);
                 node.Draw();
-                StateMachineDebugOverlay.DrawNodeOverlay(node, actor, graphName);
+                StateMachineDebugOverlay.DrawNodeOverlay(node, actor, graphName, node.TargetObject == _debugLocatedNode);
             }
         }
 
@@ -922,8 +893,8 @@ namespace SAS.StateMachineGraph.Editor
 
             var currentState = actor.CurrentState;
             var stateMachineModel = _runtimeStateMachineController.GetStateMachineModel(currentState);
-            if (stateMachineModel != null && stateMachineModel != SelectedStateMachineModel)
-                FollowActiveStateMachine(stateMachineModel);
+            if (_followActiveState && stateMachineModel != null && stateMachineModel != SelectedStateMachineModel)
+                TryShowStateMachine(stateMachineModel);
 
             foreach (var node in _nodes)
             {
@@ -936,10 +907,13 @@ namespace SAS.StateMachineGraph.Editor
             }
         }
 
-        private void FollowActiveStateMachine(StateMachineModel activeMachine)
+        private bool TryShowStateMachine(StateMachineModel activeMachine)
         {
+            if (activeMachine == SelectedStateMachineModel)
+                return activeMachine != null;
+
             if (_selectedChildStateMachines.Count == 0)
-                return;
+                return false;
 
             var rootMachine = _selectedChildStateMachines[0];
             var path = new Stack<StateMachineModel>();
@@ -952,8 +926,10 @@ namespace SAS.StateMachineGraph.Editor
                 _selectedChildStateMachines.Clear();
                 _selectedChildStateMachines.AddRange(path);
                 CreateSelectedStateMachineNodes();
-                return;
+                return true;
             }
+
+            return false;
         }
 
         private bool IsPseudoNodeHighlighted(Actor actor, string graphName, string nodeName)

@@ -8,6 +8,9 @@ namespace SAS.StateMachineGraph
         private Dictionary<int, StateMachineParameter> _parameters = new Dictionary<int, StateMachineParameter>();
         internal List<State> states = new List<State>();
         internal List<ITransitionNode> nodes = new List<ITransitionNode>();
+#if UNITY_EDITOR && STATE_MACHINE_DEBUG
+        internal Dictionary<ScriptableObject, ITransitionNode> DebugNodes { get; set; }
+#endif
         
         internal List<ActionOverride> actionOverrides;
         internal List<StateOverride> stateOverrides;

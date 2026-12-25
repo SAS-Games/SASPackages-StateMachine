@@ -92,6 +92,12 @@ namespace SAS.StateMachineGraph.Editor
 
         public void DrawParametersWindow(int windowId, bool isReadOnlyMode)
         {
+            DrawParameters(rect, isReadOnlyMode);
+        }
+
+        internal void DrawParameters(Rect area, bool isReadOnlyMode)
+        {
+            rect = area;
             _isReadOnlyMode = isReadOnlyMode;
             ProcessEvents(Event.current,isReadOnlyMode);
             if (_parametersList != null)

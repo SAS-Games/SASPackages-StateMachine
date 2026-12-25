@@ -36,5 +36,11 @@ namespace SAS.StateMachineGraph
         public bool Result { get; }
         public string Error { get; }
         public ICustomCondition CustomCondition { get; }
+
+#if STATE_MACHINE_DEBUG
+        internal StateMachineDebugConditionResult WithResult(string actualValue, bool result) =>
+            new StateMachineDebugConditionResult(Index, Name, ParameterType, Mode, actualValue, ExpectedValue,
+                true, result, string.Empty, CustomCondition);
+#endif
     }
 }

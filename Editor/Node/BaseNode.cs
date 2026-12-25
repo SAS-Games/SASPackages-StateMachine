@@ -57,7 +57,7 @@ namespace SAS.StateMachineGraph.Editor
 
         protected void AddDebugBreakpointMenu(GenericMenu genericMenu)
         {
-            if (this is ParentStateMachineNode)
+            if (this is ParentStateMachineNode or AnyStateNode)
                 return;
 
             var nodeKey = StateMachineDebugNodeKey.Create(_debugActorName, _debugGraphName, TargetObject);
@@ -75,10 +75,13 @@ namespace SAS.StateMachineGraph.Editor
                 new GUIContent("Breakpoints/State Enter"),
                 hasEnterBreakpoint,
                 () => session.ToggleBreakpoint(nodeKey, StateMachineDebugEventType.NodeEnter));
-            genericMenu.AddItem(
-                new GUIContent("Breakpoints/State Exit"),
-                hasExitBreakpoint,
-                () => session.ToggleBreakpoint(nodeKey, StateMachineDebugEventType.NodeExit));
+            if (!StateMachineDebugSession.HasDetailedCapture || this is EntryStateNode or ExitStateNode)
+                genericMenu.AddDisabledItem(new GUIContent("Breakpoints/State Exit"));
+            else
+                genericMenu.AddItem(
+                    new GUIContent("Breakpoints/State Exit"),
+                    hasExitBreakpoint,
+                    () => session.ToggleBreakpoint(nodeKey, StateMachineDebugEventType.NodeExit));
         }
 
         private void ProcessDebugContextMenu()
@@ -175,6 +178,12 @@ namespace SAS.StateMachineGraph.Editor
             }
 
             return false;
+        }
+
+        internal void CancelPointerInteraction()
+        {
+            _isDragged = false;
+            _isDoubleClicked = false;
         }
 
         public bool IsFocused

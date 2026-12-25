@@ -1,18 +1,12 @@
+#if STATE_MACHINE_DEBUG
 using System.Collections.Generic;
 
 namespace SAS.StateMachineGraph.Editor
 {
     internal sealed class StateMachineDebugNodeStats
     {
-        private readonly Dictionary<string, StateMachineDebugActionStats> _actions =
-            new Dictionary<string, StateMachineDebugActionStats>();
+        private readonly Dictionary<(ActionExecuteEvent, int), StateMachineDebugActionStats> _actions = new();
 
-        internal StateMachineDebugNodeStats(string nodeKey)
-        {
-            NodeKey = nodeKey;
-        }
-
-        internal string NodeKey { get; }
         internal int EnterCount { get; private set; }
         internal int LastEnteredFrame { get; private set; }
         internal float LastEnteredTime { get; private set; }
@@ -24,21 +18,22 @@ namespace SAS.StateMachineGraph.Editor
             LastEnteredTime = time;
         }
 
-        internal StateMachineDebugActionStats GetOrCreateActionStats(string actionTypeName, ActionExecuteEvent executeEvent)
+        internal StateMachineDebugActionStats GetOrCreateActionStats(int actionIndex, ActionExecuteEvent executeEvent)
         {
-            var actionKey = StateMachineDebugActionStats.CreateKey(actionTypeName, executeEvent);
+            var actionKey = (executeEvent, actionIndex);
             if (!_actions.TryGetValue(actionKey, out var stats))
             {
-                stats = new StateMachineDebugActionStats(actionTypeName, executeEvent);
+                stats = new StateMachineDebugActionStats();
                 _actions.Add(actionKey, stats);
             }
 
             return stats;
         }
 
-        internal bool TryGetActionStats(string actionTypeName, ActionExecuteEvent executeEvent, out StateMachineDebugActionStats stats)
+        internal bool TryGetActionStats(int actionIndex, ActionExecuteEvent executeEvent, out StateMachineDebugActionStats stats)
         {
-            return _actions.TryGetValue(StateMachineDebugActionStats.CreateKey(actionTypeName, executeEvent), out stats);
+            return _actions.TryGetValue((executeEvent, actionIndex), out stats);
         }
     }
 }
+#endif

@@ -6,6 +6,9 @@ namespace SAS.StateMachineGraph.Editor
     [CustomEditor(typeof(StateMachineModel))]
     public class StateMachineModelInspector : UnityEditor.Editor
     {
+#if STATE_MACHINE_DEBUG
+        private readonly StateMachineDebugInspector _debugInspector = new();
+#endif
         private bool IsReadOnlyTarget => StateMachineEditorWindow.IsReadOnlyMode || string.IsNullOrEmpty(AssetDatabase.GetAssetPath(target));
 
         protected override void OnHeaderGUI()
@@ -26,7 +29,15 @@ namespace SAS.StateMachineGraph.Editor
         public override void OnInspectorGUI()
         {
             var runtimeStateMachineController = AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GetAssetPath(target)) as RuntimeStateMachineController;
+#if STATE_MACHINE_DEBUG
+            _debugInspector.DrawForNode((StateMachineModel)target, runtimeStateMachineController);
+#else
             StateMachineDebugInspector.DrawForNode((StateMachineModel)target, runtimeStateMachineController);
+#endif
         }
+
+#if STATE_MACHINE_DEBUG
+        public override bool RequiresConstantRepaint() => EditorApplication.isPlaying && StateMachineDebugSession.Instance.IsEnabled;
+#endif
     }
 }
